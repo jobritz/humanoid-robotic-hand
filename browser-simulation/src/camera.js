@@ -1,13 +1,13 @@
-// Nachbildung der ESP32-CAM (AI-Thinker, Sensor OV2640) mit der Webcam des Rechners.
-// Einstellbar ist dasselbe wie in camera_config_t der Firmware: nur die Auflösungen (frame_size) und Farbcodierungen
-// (pixel_format) des Treibers espressif/esp32-camera sowie die JPEG-Qualität. Jedes Webcam-Bild wird wie vom Sensor
-// zugeschnitten, skaliert und codiert, sodass `frame.buf` genauso aufgebaut ist wie `fb->buf` nach esp_camera_fb_get().
+// Webcam mit einstellbarer Auflösung, Farbcodierung und JPEG-Qualität. Jedes Webcam-Bild wird auf die gewählte
+// Auflösung zugeschnitten und skaliert und in die gewählte Farbcodierung umgerechnet; Vorschau und Hand-Tracking sehen
+// genau dieses Bild. Auflösungen und Farbcodierungen entsprechen denen des Kamerasensors OV2640 (Treiber
+// espressif/esp32-camera), mit dem das Projekt begonnen hat.
 
 /**
  * Auflösungen der OV2640 in der Reihenfolge von framesize_t (esp32-camera 2.1.8, bis zum Sensormaximum UXGA).
  * `aspect` ist das Seitenverhältnis des Sensorfensters (resolution[] und ratio_table im Treiber): Der Sensor schneidet
  * sein 4:3-Bild mittig auf dieses Verhältnis zu und skaliert es dann auf width × height. Bei QCIF, HQVGA und CIF passt
- * das nicht ganz, das Bild wird dort – wie auf dem ESP32 – um bis zu 2,3 % verzerrt.
+ * das nicht ganz, das Bild wird dort – wie beim Sensor – um bis zu 2,3 % verzerrt.
  */
 export const FRAME_SIZES = [
   { name: '96X96', width: 96, height: 96, aspect: 1 },
@@ -29,8 +29,8 @@ export const FRAME_SIZES = [
 ];
 
 /**
- * Farbcodierungen, die der Treiber auf dem ESP32 mit der OV2640 annimmt (andere wie RGB888 oder YUV420 lehnt er dort
- * ab). `bytesPerPixel` ist die Größe von fb->buf je Pixel, 0 bei JPEG (abhängig vom Bildinhalt).
+ * Farbcodierungen, die der Sensor OV2640 laut Treiber liefert (andere wie RGB888 oder YUV420 lehnt der Treiber
+ * ab). `bytesPerPixel` ist die Größe des Bildpuffers je Pixel, 0 bei JPEG (abhängig vom Bildinhalt).
  */
 export const PIXEL_FORMATS = [
   { name: 'RGB565', bytesPerPixel: 2, description: 'Farbe, 16 Bit' },
@@ -39,8 +39,11 @@ export const PIXEL_FORMATS = [
   { name: 'JPEG', bytesPerPixel: 0, description: 'komprimiert' },
 ];
 
-/** Standard wie die Firmware in esp/esp32cam (main.c): QVGA, JPEG, Qualität 12. */
-export const DEFAULT_CAMERA_CONFIG = Object.freeze({ frameSize: 'QVGA', pixelFormat: 'GRAYSCALE', jpegQuality: 12 });
+/**
+ * Standard: VGA in Farbe. Damit erkennt MediaPipe die Hand zuverlässig; in kleinen Graustufenbildern (z. B. QVGA,
+ * GRAYSCALE) wird vor allem die flache Hand oft nicht gefunden.
+ */
+export const DEFAULT_CAMERA_CONFIG = Object.freeze({ frameSize: 'VGA', pixelFormat: 'RGB565', jpegQuality: 12 });
 
 const FRAME_SIZE = new Map(FRAME_SIZES.map((s) => [s.name, s]));
 const PIXEL_FORMAT = new Map(PIXEL_FORMATS.map((f) => [f.name, f]));
@@ -72,7 +75,7 @@ export function normalizeCameraConfig(changes = {}, base = DEFAULT_CAMERA_CONFIG
   return { frameSize: size, pixelFormat: format, jpegQuality: Math.min(63, Math.max(0, Math.round(quality))) };
 }
 
-/** Größe von fb->buf in Byte bei Rohformaten, `null` bei JPEG (abhängig vom Bildinhalt). */
+/** Größe des Bildpuffers in Byte bei Rohformaten, `null` bei JPEG (abhängig vom Bildinhalt). */
 export function frameBufferSize({ frameSize, pixelFormat }) {
   const { width, height } = FRAME_SIZE.get(frameSize);
   const bytesPerPixel = PIXEL_FORMAT.get(pixelFormat).bytesPerPixel;
@@ -91,7 +94,7 @@ function centerCrop({ x, y, width, height }, aspect) {
 }
 
 /**
- * Ausschnitt des Webcam-Bildes (in Pixeln), den der ESP32 bei dieser Auflösung zeigen würde: Das Webcam-Bild steht
+ * Ausschnitt des Webcam-Bildes (in Pixeln), den der Sensor bei dieser Auflösung zeigen würde: Das Webcam-Bild steht
  * für den 4:3-Sensor der OV2640, daraus wird mittig das Sensorfenster der Auflösung ausgeschnitten. So haben z. B. QVGA
  * und HD denselben horizontalen Bildwinkel, HD zeigt aber oben und unten weniger.
  */
@@ -117,7 +120,7 @@ const chromaU = (r, g, b) => 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
 const chromaV = (r, g, b) => 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
 
 /**
- * Codiert RGBA-Pixel (z. B. ImageData.data) so, wie sie auf dem ESP32 in fb->buf stehen:
+ * Codiert RGBA-Pixel (z. B. ImageData.data) in den Bildpuffer:
  *   RGB565     2 Byte/Pixel, höherwertiges Byte zuerst: RRRRRGGG GGGBBBBB
  *   YUV422     2 Byte/Pixel als Y0 U Y1 V (YUYV): je zwei nebeneinanderliegende Pixel teilen sich U und V
  *   GRAYSCALE  1 Byte/Pixel: Helligkeit Y
@@ -160,7 +163,7 @@ export function encodeFrame(rgba, width, height, pixelFormat) {
 }
 
 /**
- * Wandelt fb->buf eines Rohformats zurück in RGBA-Pixel, z. B. zur Anzeige.
+ * Wandelt den Bildpuffer eines Rohformats zurück in RGBA-Pixel, z. B. zur Anzeige.
  * @param {Uint8ClampedArray} [rgba] Ziel (4 Byte je Pixel), z. B. ImageData.data
  */
 export function decodeFrame(buf, width, height, pixelFormat, rgba = new Uint8ClampedArray(4 * width * height)) {
@@ -226,12 +229,12 @@ export function browserJpegQuality(jpegQuality) {
 // ---------------------------------------------------------------------------
 
 /**
- * Webcam als ESP32-Kamera: Startet/stoppt die Webcam und erzeugt aus jedem neuen Webcam-Bild ein Kamerabild mit der
- * eingestellten Auflösung und Farbcodierung. Das Bild wird auf `canvas` angezeigt – zurückgerechnet aus den Bytes, also
- * genau das, was im Puffer steht (Graustufen, Farbstufen von RGB565, JPEG-Artefakte …).
+ * Kamera: Startet/stoppt die Webcam und erzeugt aus jedem neuen Webcam-Bild ein Kamerabild mit der eingestellten
+ * Auflösung und Farbcodierung. Das Bild wird auf `canvas` angezeigt – zurückgerechnet aus den Bytes, also genau das,
+ * was im Puffer steht (Graustufen, Farbstufen von RGB565, JPEG-Artefakte …).
  *
- * `onFrame(frame)` wird pro Kamerabild aufgerufen, `frame` ist aufgebaut wie camera_fb_t:
- *   buf        Uint8Array mit den Bilddaten wie fb->buf (Aufbau siehe encodeFrame, bei JPEG die JPEG-Datei)
+ * `onFrame(frame)` wird pro Kamerabild aufgerufen:
+ *   buf        Uint8Array mit den Bilddaten (Aufbau siehe encodeFrame, bei JPEG die JPEG-Datei)
  *   len        Länge von buf in Byte
  *   width      Breite in Pixeln
  *   height     Höhe in Pixeln
@@ -240,7 +243,7 @@ export function browserJpegQuality(jpegQuality) {
  * Wirft `onFrame` einen Fehler, wird die Kamera gestoppt und `onError(err)` aufgerufen – ebenso bei einem unerwarteten
  * Abbruch (z. B. Kamera getrennt).
  */
-export class Esp32Camera {
+export class Camera {
   constructor(video, canvas, { onFrame, onError } = {}) {
     this.video = video;
     this.canvas = canvas;
@@ -387,7 +390,7 @@ export class Esp32Camera {
     }
   }
 
-  /** Erzeugt aus dem aktuellen Webcam-Bild ein Kamerabild wie auf dem ESP32 und das Bild zur Anzeige. */
+  /** Erzeugt aus dem aktuellen Webcam-Bild das Kamerabild (Auflösung, Farbcodierung) und das Bild zur Anzeige. */
   async capture() {
     const { video, config } = this;
     const size = FRAME_SIZE.get(config.frameSize);

@@ -1,5 +1,5 @@
 // Einstiegspunkt der Web-Oberfläche: Modell laden, Simulation laufen lassen, Gelenke/Aktuatoren steuern,
-// Hand per (wie beim ESP32 eingestellter) Kamera erkennen, KI-Modelle für den ESP32 auf den Kamerabildern testen.
+// Hand per Webcam erkennen, in Aktuator-Stellungen umrechnen und daraus mit dem Gesten-Modell die Geste erkennen.
 import { Renderer } from './renderer.js';
 import {
   getMujoco,
@@ -10,9 +10,17 @@ import {
   findEntryCandidates,
 } from './mujoco.js';
 import { HandTracker, drawHand } from './handTracking.js';
-import { Esp32Camera, FRAME_SIZES, PIXEL_FORMATS, getFrameSize, frameBufferSize } from './esp32Camera.js';
-import { Esp32Model, FIRMWARE_MODEL_URL } from './esp32Model.js';
-import firmwareLabelsText from '../../model/output/labels.txt?raw';
+import { Camera, FRAME_SIZES, PIXEL_FORMATS, getFrameSize, frameBufferSize } from './camera.js';
+import {
+  GestureModel,
+  GESTURE_INPUTS,
+  BUNDLED_GESTURE_MODEL,
+  BUNDLED_GESTURE_LABELS,
+  BUNDLED_GESTURE_IS_PLACEHOLDER,
+  parseLabels,
+} from './gestureModel.js';
+import { landmarksToActuators, Smoother } from './handMapping.js';
+import { TrainingData } from './recording.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -33,6 +41,8 @@ const ui = {
   dropOverlay: $('drop-overlay'),
   cameraToggle: $('camera-toggle'),
   cameraInfo: $('camera-info'),
+  cameraFollow: $('camera-follow'),
+  cameraActuators: $('camera-actuators'),
   cameraFrameSize: $('camera-framesize'),
   cameraPixelFormat: $('camera-pixformat'),
   cameraQualityRow: $('camera-quality-row'),
@@ -43,23 +53,25 @@ const ui = {
   cameraVideo: $('camera-video'),
   cameraFrame: $('camera-frame'),
   cameraOverlay: $('camera-overlay'),
-  aiModelSelect: $('ai-model-select'),
-  aiToggle: $('ai-toggle'),
-  aiOpen: $('ai-open'),
-  aiFileInput: $('ai-file-input'),
-  aiInfo: $('ai-info'),
-  aiResult: $('ai-result'),
-  aiInput: $('ai-input'),
-  aiOutputs: $('ai-outputs'),
-  aiDriveHand: $('ai-drive-hand'),
-  aiWin: $('ai-win'),
-  aiStatus: $('ai-status'),
+  gestureModelSelect: $('gesture-model-select'),
+  gestureToggle: $('gesture-toggle'),
+  gestureOpen: $('gesture-open'),
+  gestureFileInput: $('gesture-file-input'),
+  gestureInfo: $('gesture-info'),
+  gestureResult: $('gesture-result'),
+  gestureDetected: $('gesture-detected'),
+  gestureOutputs: $('gesture-outputs'),
+  gestureStatus: $('gesture-status'),
+  gestureWin: $('gesture-win'),
+  recGestures: $('rec-gestures'),
+  recSave: $('rec-save'),
+  recSeries: $('rec-series'),
+  recUndo: $('rec-undo'),
+  recClear: $('rec-clear'),
+  recDownload: $('rec-download'),
+  recCounts: $('rec-counts'),
+  recInfo: $('rec-info'),
 };
-
-const firmwareLabels = firmwareLabelsText
-  .split(/\r?\n/)
-  .filter(Boolean)
-  .map((line) => line.replace(/^Output\[\d+\]\s*=\s*/, ''));
 
 const JOINT = { FREE: 0, BALL: 1, SLIDE: 2, HINGE: 3 };
 const MAX_STEPS_PER_FRAME = 200;
@@ -76,6 +88,7 @@ const state = {
   simStartTime: 0,
   sliders: [], // { input, output, apply(value), read() }
   hand: null, // letztes Ergebnis des Hand-Trackings (siehe handTracking.js)
+  handActuators: null, // daraus berechnete 8 Aktuator-Stellungen in rad (siehe handMapping.js) oder null
 };
 
 // ---------------------------------------------------------------------------
@@ -295,6 +308,7 @@ function frame(now) {
   renderer.update(data);
   renderer.render();
   ui.simInfo.textContent = `t = ${data.time.toFixed(2)} s · ${fps.toFixed(0)} FPS`;
+  runGestureModel();
 }
 
 function setPaused(paused) {
@@ -326,14 +340,12 @@ const HANDEDNESS = { Left: 'Linke', Right: 'Rechte' };
 const BYTES = new Intl.NumberFormat('de-DE');
 
 const tracker = new HandTracker();
-const camera = new Esp32Camera(ui.cameraVideo, ui.cameraFrame, {
+const camera = new Camera(ui.cameraVideo, ui.cameraFrame, {
   onFrame(frame) {
     updateFrameInfo();
     // Kleine Auflösungen pixelgenau vergrößern (siehe style.css).
     ui.cameraFrame.classList.toggle('pixelated', ui.cameraFrame.clientWidth * devicePixelRatio >= 2 * frame.width);
     if (tracker.ready) trackHand(frame); // sonst wird das Handmodell noch geladen
-    // Erst nach dem Hand-Tracking, damit dessen Rechenzeit nicht in die gemessene Zeit des KI-Modells fällt.
-    runEsp32Model(frame);
   },
   onError(err) {
     console.error(err);
@@ -342,11 +354,22 @@ const camera = new Esp32Camera(ui.cameraVideo, ui.cameraFrame, {
   },
 });
 
+/** Glättet die Ansteuerung der simulierten Hand (nicht die Eingabe des Gesten-Modells, die bleibt ungeglättet). */
+const followSmoother = new Smoother(0.5);
+
 function trackHand(frame) {
-  // Erkannt wird auf dem angezeigten Kamerabild, also auf dem, was der ESP32 liefern würde.
+  // Erkannt wird auf dem angezeigten Kamerabild, also mit der eingestellten Auflösung und Farbcodierung.
   const hand = tracker.detect(ui.cameraFrame, frame.timestamp);
-  // Hier kann später die Abbildung der Landmarken auf die Gelenke ansetzen (z. B. window.sim.setJoints).
   state.hand = hand;
+  // Landmarken → 8 Aktuator-Stellungen, gleiche Rechnung wie auf dem Raspberry Pi (hand_mapping.py).
+  state.handActuators = hand ? landmarksToActuators(hand.worldLandmarks) : null;
+  showHandActuators();
+  // Im Gewinnmodus steuert das Gesten-Modell die Hand (Gegenpose), dann folgt sie nicht der Kamera.
+  if (!hand) followSmoother.reset();
+  else if (ui.cameraFollow.checked && state.model && !gestureState.winEnabled) {
+    const values = followSmoother.next(state.handActuators);
+    setControls(Object.fromEntries(GESTURE_INPUTS.map((name, i) => [name, values[i]])));
+  }
   drawHand(ui.cameraOverlay, hand);
   const rate = `${camera.fps.toFixed(0)} FPS (${tracker.delegate})`;
   setCameraInfo(
@@ -354,6 +377,7 @@ function trackHand(frame) {
       ? `${HANDEDNESS[hand.handedness] ?? hand.handedness} Hand erkannt (${Math.round(hand.score * 100)} %) · ${rate}`
       : `Keine Hand im Bild · ${rate}`,
   );
+  recordSeriesFrame();
 }
 
 async function toggleCamera() {
@@ -380,14 +404,26 @@ async function toggleCamera() {
   }
 }
 
+/** Zeigt Beugung und Spreizung der erkannten Hand in Grad (Zeige-, Mittel-, Ringfinger, Daumen). */
+function showHandActuators() {
+  const v = state.handActuators;
+  const deg = (r) => Math.round((r * 180) / Math.PI);
+  ui.cameraActuators.textContent = v
+    ? `Beugung ${[0, 2, 4, 6].map((i) => `${deg(v[i])}°`).join(' / ')} · Spreizung ${[1, 3, 5, 7].map((i) => `${deg(v[i])}°`).join(' / ')}` +
+      ' (Zeige / Mittel / Ring / Daumen)'
+    : '';
+}
+
 function setCameraActive(active) {
   ui.cameraToggle.textContent = active ? 'Kamera beenden' : 'Kamera aktivieren';
   ui.cameraPreview.hidden = !active;
   if (!active) {
     state.hand = null;
+    state.handActuators = null;
+    showHandActuators();
     drawHand(ui.cameraOverlay, null);
     updateFrameInfo();
-    showAiWaiting();
+    if (rec.series) stopSeries('Serie abgebrochen – die Kamera ist aus.', true);
   }
 }
 
@@ -412,7 +448,7 @@ function showCameraConfig() {
   updateFrameInfo();
 }
 
-/** Größe des Kamerabildes (wie fb->len); bei laufender Kamera die des letzten Bildes und die Webcam-Auflösung. */
+/** Größe des Kamerabildes; bei laufender Kamera die des letzten Bildes und die Webcam-Auflösung. */
 function updateFrameInfo() {
   const { frame, webcam, config } = camera;
   if (frame) {
@@ -436,11 +472,8 @@ ui.cameraPixelFormat.replaceChildren(
 showCameraConfig();
 
 // ---------------------------------------------------------------------------
-// ESP32-KI-Modell (siehe esp32Model.js)
+// Schere, Stein, Papier: Posen der simulierten Hand und Gegenpose zum Gewinnen
 // ---------------------------------------------------------------------------
-
-/** Fingerbeuger der Amazing Hand, der Reihe nach von den Modellausgaben angesteuert (Platzhalter). */
-const FLEX_ACTUATORS = ['index_flex', 'middle_flex', 'ring_flex', 'thumb_flex'];
 
 const WINNING_POSES = {
   rock: {
@@ -478,183 +511,323 @@ const COUNTER_POSES = {
   scissors: { gesture: 'rock', name: 'Stein' },
 };
 
-/**
- * Platzhalter für die Ansteuerung der Hand, bis die Abläufe feststehen: Ausgabe i (0…1) beugt Finger i (Zeige-,
- * Mittel-, Ringfinger, Daumen) von 0 bis 90°. Ersetzen mit window.sim.esp32Model.setHandMapping(fn).
- * @param {number[]} values Modellausgaben
- * @returns {Record<string, number>} Aktuator-Sollwerte in rad (wie window.sim.setControls)
- */
-function placeholderHandMapping(values) {
-  return Object.fromEntries(
-    FLEX_ACTUATORS.slice(0, values.length).map((name, i) => [name, Math.min(1, Math.max(0, values[i])) * (Math.PI / 2)]),
-  );
-}
+// ---------------------------------------------------------------------------
+// Gesten-Modell mit Aktuator-Stellungen als Eingabe (siehe gestureModel.js)
+// ---------------------------------------------------------------------------
 
-const ai = {
-  /** Auswahl im Panel: Firmware-Modell und alle in dieser Sitzung geöffneten Dateien. */
-  sources: [{ label: 'Firmware: hand.tflite', source: FIRMWARE_MODEL_URL, name: 'hand.tflite (Firmware)' }],
-  model: null, // geladenes Esp32Model
-  running: null, // laufende Auswertung (Promise) – solange verfallen neue Kamerabilder wie bei CAMERA_GRAB_LATEST
-  enabled: false, // wertet Kamerabilder aus
-  winEnabled: false, // zeigt die gewinnende Gegenpose zur erkannten Geste
-  result: null, // letztes Ergebnis { values, timestamp, preprocessMs, inferenceMs }
-  labels: [], // Beschriftung der Ausgaben, leer = Output[i] wie im seriellen Monitor des ESP32
-  handMapping: placeholderHandMapping,
-  bars: [], // Anzeige je Ausgabe { output, bar }
+const GESTURE_NAMES = { rock: 'Stein', paper: 'Papier', scissors: 'Schere', nothing: 'Keine Geste' };
+
+const gestureState = {
+  /** Auswahl im Panel: mitgeliefertes Modell (falls trainiert und eingecheckt) und geöffnete Dateien. */
+  sources: BUNDLED_GESTURE_MODEL
+    ? [{
+        label: `model/gesture/output/gesture.tflite${BUNDLED_GESTURE_IS_PLACEHOLDER ? ' – Platzhalter (künstliche Daten)' : ''}`,
+        source: BUNDLED_GESTURE_MODEL,
+        name: BUNDLED_GESTURE_IS_PLACEHOLDER ? 'gesture.tflite (Platzhalter)' : 'gesture.tflite',
+        labels: BUNDLED_GESTURE_LABELS,
+      }]
+    : [],
+  model: null, // geladenes GestureModel
+  labels: [],
+  enabled: false,
+  running: null, // laufende Auswertung (Promise); solange wird kein neuer Durchlauf gestartet
+  result: null, // { inputs, values, label, score, inferenceMs }
+  bars: [],
+  winEnabled: false, // Gewinnmodus: simulierte Hand zeigt die Gegenpose zur erkannten Geste
 };
 
-/** Lädt ein Modell und ersetzt das bisherige erst, wenn das neue fertig geladen ist. */
-async function loadAiModel(source, name) {
-  setAiInfo(`Lade ${name}…`);
-  ui.aiToggle.disabled = true;
+async function loadGestureModel({ source, name, labels = [] }) {
+  setGestureInfo(`Lade ${name}…`);
+  ui.gestureToggle.disabled = true;
   try {
-    const model = await Esp32Model.load(source, { name });
-    const old = ai.model;
-    ai.model = null;
-    await ai.running; // laufende Auswertung des alten Modells abwarten, erst dann freigeben
+    const model = await GestureModel.load(source, { name });
+    const old = gestureState.model;
+    gestureState.model = null;
+    await gestureState.running;
     old?.delete();
-    ai.model = model;
-    ai.result = null;
-    showAiModel();
+    gestureState.model = model;
+    gestureState.labels = labels;
+    gestureState.result = null;
+    showGestureModel();
   } finally {
-    ui.aiToggle.disabled = false;
+    ui.gestureToggle.disabled = false;
   }
 }
 
-function loadSelectedAiModel() {
-  const { source, name } = ai.sources[ui.aiModelSelect.value];
-  return loadAiModel(source, name);
+function loadSelectedGestureModel() {
+  const selected = gestureState.sources[ui.gestureModelSelect.value];
+  if (!selected) throw new Error('Kein Gesten-Modell vorhanden – mit „Datei öffnen…“ gesture.tflite und labels.txt wählen.');
+  return loadGestureModel(selected);
 }
 
-async function toggleAiModel() {
-  if (ai.enabled) return setAiEnabled(false);
-  if (!ai.model) await loadSelectedAiModel();
-  setAiEnabled(true);
+async function toggleGestureModel() {
+  if (gestureState.enabled) return setGestureEnabled(false);
+  if (!gestureState.model) await loadSelectedGestureModel();
+  setGestureEnabled(true);
 }
 
-function setAiEnabled(enabled) {
-  ai.enabled = enabled;
-  ui.aiToggle.textContent = enabled ? 'Modell stoppen' : 'Modell starten';
-  ui.aiResult.hidden = !enabled;
-  if (!enabled) setAiWinEnabled(false);
-  showAiWaiting();
+function setGestureEnabled(enabled) {
+  gestureState.enabled = enabled;
+  ui.gestureToggle.textContent = enabled ? 'Modell stoppen' : 'Modell starten';
+  ui.gestureResult.hidden = !enabled;
+  if (!enabled) {
+    ui.gestureStatus.textContent = '';
+    setGestureWinEnabled(false);
+  }
 }
 
-function setAiWinEnabled(enabled) {
-  ai.winEnabled = enabled;
-  ui.aiWin.textContent = enabled ? 'Gewinnmodus beenden' : 'Schere, Stein, Papier gewinnen';
-  ui.aiDriveHand.disabled = enabled;
+function setGestureInfo(text, isError = false) {
+  ui.gestureInfo.textContent = text;
+  ui.gestureInfo.classList.toggle('error', isError);
 }
 
-/** Hinweis, solange das Modell läuft, aber keine Kamerabilder kommen. */
-function showAiWaiting() {
-  ui.aiStatus.textContent = ai.enabled && !camera.running ? 'Wartet auf Kamerabilder – oben „Kamera aktivieren“.' : '';
-}
-
-function setAiInfo(text, isError = false) {
-  ui.aiInfo.textContent = text;
-  ui.aiInfo.classList.toggle('error', isError);
-}
-
-function showAiError(err) {
+function showGestureError(err) {
   console.error(err);
-  setAiEnabled(false);
-  setAiInfo(err.message, true);
+  setGestureEnabled(false);
+  setGestureInfo(err.message, true);
 }
 
-/** Eckdaten des Modells: Eingabe (wie kInputWidth/kInputHeight in der Firmware), Ausgaben, Operatoren. */
-function showAiModel() {
-  const { name, size, input, outputs, operators } = ai.model;
-  const quant = input.scale ? `, scale ${input.scale}, zero_point ${input.zeroPoint}` : '';
+function showGestureModel() {
+  const { name, size, outputs, operators } = gestureState.model;
   const count = outputs.reduce((n, o) => n + o.shape.reduce((a, b) => a * b, 1), 0);
-  setAiInfo(
-    `${name}, ${BYTES.format(size)} Byte · Eingabe ${input.width}×${input.height}×${input.channels} ` +
-      `${input.dtype}${quant} · ${count} Ausgaben · Operatoren: ${operators.join(', ')}`,
-  );
-  Object.assign(ui.aiInput, { width: input.width, height: input.height });
-  buildAiOutputs(count);
-}
-
-function buildAiOutputs(count) {
-  const labels = ai.labels.length ? ai.labels : firmwareLabels;
-  ai.bars = Array.from({ length: count }, (_, i) => {
+  const missing = gestureState.labels.length ? '' : ' · ohne labels.txt';
+  setGestureInfo(`${name}, ${BYTES.format(size)} Byte · Eingabe 8 Aktuatoren · ${count} Gesten · Operatoren: ${operators.join(', ')}${missing}`);
+  gestureState.bars = Array.from({ length: count }, (_, i) => {
     const wrap = document.createElement('div');
     wrap.className = 'control';
-    wrap.innerHTML = `<div class="control-head"><span></span><output>–</output></div><div class="ai-bar"><span></span></div>`;
-    wrap.querySelector('span').textContent = labels[i] ?? `Output[${i}]`;
-    return { wrap, output: wrap.querySelector('output'), bar: wrap.querySelector('.ai-bar span') };
+    wrap.innerHTML = `<div class="control-head"><span></span><output>–</output></div><div class="prob-bar"><span></span></div>`;
+    const label = gestureState.labels[i];
+    wrap.querySelector('span').textContent = label ? (GESTURE_NAMES[label] ?? label) : `Output[${i}]`;
+    return { wrap, output: wrap.querySelector('output'), bar: wrap.querySelector('.prob-bar span') };
   });
-  ui.aiOutputs.replaceChildren(...ai.bars.map((b) => b.wrap));
+  ui.gestureOutputs.replaceChildren(...gestureState.bars.map((b) => b.wrap));
 }
 
-/** Wertet ein Kamerabild aus, sofern das Modell läuft und gerade frei ist. */
-function runEsp32Model(frame) {
-  const { model } = ai;
-  if (!ai.enabled || !model || ai.running) return;
-  ai.running = model
-    .run(frame)
-    .then((result) => {
-      if (ai.model === model && ai.enabled) showAiResult(result, frame);
+/**
+ * Wertet die echte Hand aus, sofern das Modell läuft und gerade frei ist (aufgerufen je Bild der Simulation).
+ * Eingabe sind die aus der Kamera berechneten Aktuator-Stellungen, direkt und ohne Umweg über die simulierte Hand –
+ * wie später auf dem Raspberry Pi.
+ */
+function runGestureModel() {
+  const { model } = gestureState;
+  if (!gestureState.enabled || !model || gestureState.running || !state.model) return;
+  const inputs = state.handActuators;
+  if (!inputs) {
+    ui.gestureDetected.textContent = '';
+    ui.gestureStatus.textContent = camera.running
+      ? 'Keine Hand im Bild.'
+      : 'Wartet auf die Kamera – oben bei „Kamera & Hand-Tracking“ aktivieren.';
+    return;
+  }
+  gestureState.running = model
+    .run(inputs)
+    .then(({ values, inferenceMs }) => {
+      if (gestureState.model === model && gestureState.enabled) showGestureResult(inputs, values, inferenceMs);
     })
-    .catch((err) => showAiError(new Error(`Auswertung fehlgeschlagen: ${err?.message ?? err}`, { cause: err })))
+    .catch((err) => showGestureError(new Error(`Auswertung fehlgeschlagen: ${err?.message ?? err}`, { cause: err })))
     .finally(() => {
-      ai.running = null;
+      gestureState.running = null;
     });
 }
 
-function showAiResult(result, frame) {
-  const { input } = ai.model;
-  if (!result) {
-    ui.aiStatus.textContent =
-      `Kamerabild ${frame.width}×${frame.height} ist kleiner als die Modelleingabe ${input.width}×${input.height} – ` +
-      'größere Auflösung wählen (die Firmware würde das Bild ebenfalls ablehnen).';
-    return;
-  }
-  const { values, pixels, preprocessMs, inferenceMs } = result;
-  ai.result = { values, timestamp: frame.timestamp, preprocessMs, inferenceMs };
+function showGestureResult(inputs, values, inferenceMs) {
+  const best = values.reduce((b, v, i) => (v > values[b] ? i : b), 0);
+  const label = gestureState.labels[best] ?? `Output[${best}]`;
+  gestureState.result = { inputs, values, label, score: values[best], inferenceMs };
   values.forEach((v, i) => {
-    if (!ai.bars[i]) return;
-    ai.bars[i].output.textContent = v.toFixed(3);
-    ai.bars[i].bar.style.width = `${Math.min(1, Math.max(0, v)) * 100}%`; // Balken für Werte 0…1
+    if (!gestureState.bars[i]) return;
+    gestureState.bars[i].output.textContent = v.toFixed(3);
+    gestureState.bars[i].bar.style.width = `${Math.min(1, Math.max(0, v)) * 100}%`;
   });
-  drawModelInput(pixels, input);
-  let status =
-    `${(preprocessMs + inferenceMs).toFixed(1)} ms pro Bild ` +
-    `(Vorverarbeitung ${preprocessMs.toFixed(1)} ms, Modell ${inferenceMs.toFixed(1)} ms im Browser)`;
-  if (ui.aiDriveHand.checked && state.model && !ai.winEnabled) setControls(ai.handMapping(values));
-  if (ai.winEnabled && state.model) {
-    const labels = ai.labels.length ? ai.labels : firmwareLabels;
-    const index = values.reduce((best, value, i, all) => (value > all[best] ? i : best), 0);
-    const label = labels[index]?.trim().toLowerCase();
-    const gesture = ({ stein: 'rock', rock: 'rock', papier: 'paper', paper: 'paper', schere: 'scissors', scissors: 'scissors' })[label];
-    if (gesture) {
-      const counter = COUNTER_POSES[gesture];
+  ui.gestureDetected.textContent = `Erkannt: ${GESTURE_NAMES[label] ?? label} (${(values[best] * 100).toFixed(0)} %)`;
+  let status = `${inferenceMs.toFixed(2)} ms pro Auswertung im Browser`;
+  if (gestureState.winEnabled && state.model) {
+    const counter = COUNTER_POSES[label];
+    if (counter) {
       setControls(WINNING_POSES[counter.gesture].controls);
-      status += ` · Erkannt: ${WINNING_POSES[gesture].name} → Hand: ${counter.name}`;
-    } else if (label === 'nothing' || label === 'nichts') {
-      status += ' · Keine Hand erkannt; warte auf eine Pose.';
+      status += ` · Hand zeigt ${counter.name} und gewinnt`;
     } else {
-      status += ' · Pose nicht unterstützt; prüfe die Modell-Labels.';
+      status += ' · Warte auf Stein, Schere oder Papier';
     }
   }
-  ui.aiStatus.textContent = status;
+  ui.gestureStatus.textContent = status;
 }
 
-/** Zeigt das Bild, wie es das Modell bekommt (nach Zuschnitt und Verkleinerung). */
-function drawModelInput(pixels, { width, height, channels }) {
-  const image = new ImageData(width, height);
-  for (let i = 0; i < width * height; i++) {
-    const p = i * channels;
-    image.data.set(channels === 1 ? [pixels[p], pixels[p], pixels[p], 255] : [...pixels.subarray(p, p + 3), 255], 4 * i);
+/** Gewinnmodus: Die simulierte Hand zeigt die Geste, die gegen die erkannte Geste der echten Hand gewinnt. */
+function setGestureWinEnabled(enabled) {
+  gestureState.winEnabled = enabled;
+  ui.gestureWin.textContent = enabled ? 'Gewinnmodus beenden' : 'Schere, Stein, Papier gewinnen';
+}
+
+function fillGestureModelSelect(selected = 0) {
+  ui.gestureModelSelect.replaceChildren(
+    ...(gestureState.sources.length
+      ? gestureState.sources.map((s, i) => new Option(s.label, i, false, i === selected))
+      : [new Option('– noch kein Modell trainiert –', '')]),
+  );
+}
+
+fillGestureModelSelect();
+
+// ---------------------------------------------------------------------------
+// Trainingsdaten für das Gesten-Modell aufnehmen (siehe recording.js)
+// ---------------------------------------------------------------------------
+
+/** Gesten zur Auswahl; Tasten 1–4 wie bei model/capture_images.py (1 Stein, 2 Schere, 3 Papier, 4 nichts). */
+const REC_GESTURES = ['rock', 'scissors', 'paper', 'nothing'];
+/** Serie: so viele Datensätze, höchstens einer je Intervall (nur mit erkannter Hand), nach einem Countdown. */
+const SERIES = { count: 50, intervalMs: 200, countdownMs: 3000 };
+
+const trainingData = new TrainingData(GESTURE_INPUTS);
+const rec = {
+  label: null, // gewählte Geste (Label in der CSV, wie labels.txt des Modells)
+  series: null, // laufende Serie { startAt, saved, lastAt } oder null
+};
+
+function buildRecGestures() {
+  ui.recGestures.replaceChildren(
+    ...REC_GESTURES.map((label, i) => {
+      const option = document.createElement('label');
+      option.innerHTML = '<input type="radio" name="rec-gesture" /><span></span><kbd></kbd>';
+      const input = option.querySelector('input');
+      input.value = label;
+      input.addEventListener('change', () => selectRecGesture(label));
+      option.querySelector('span').textContent = GESTURE_NAMES[label];
+      option.querySelector('kbd').textContent = i + 1;
+      return option;
+    }),
+  );
+}
+
+function selectRecGesture(label) {
+  if (rec.series) return; // während einer Serie bleibt die Geste fest
+  rec.label = label;
+  ui.recGestures.querySelector(`input[value="${label}"]`).checked = true;
+  setRecInfo(`Geste: ${GESTURE_NAMES[label]} – jetzt mit der Hand zeigen und speichern.`);
+  updateRecUi();
+}
+
+/** Speichert die gerade erkannte Hand mit der gewählten Geste; meldet, warum nicht, und gibt dann false zurück. */
+function saveRecSample() {
+  const problem = !rec.label
+    ? 'Erst eine Geste wählen (Tasten 1–4).'
+    : !camera.running
+      ? 'Kamera aktivieren – gespeichert wird die Hand vor der Kamera.'
+      : !state.hand
+        ? 'Keine Hand erkannt – nichts gespeichert.'
+        : null;
+  if (problem) {
+    setRecInfo(problem, true);
+    return false;
   }
-  ui.aiInput.getContext('2d').putImageData(image, 0, 0);
+  trainingData.add(rec.label, state.hand, state.handActuators);
+  // Aufleuchten der Kameravorschau als Bestätigung (Animation neu starten)
+  ui.cameraPreview.classList.remove('saved');
+  void ui.cameraPreview.offsetWidth;
+  ui.cameraPreview.classList.add('saved');
+  const hand = HANDEDNESS[state.hand.handedness] ?? state.hand.handedness;
+  setRecInfo(`Gespeichert: ${GESTURE_NAMES[rec.label]} (${hand} Hand)`);
+  updateRecUi();
+  return true;
 }
 
-function fillAiModelSelect(selected = 0) {
-  ui.aiModelSelect.replaceChildren(...ai.sources.map((s, i) => new Option(s.label, i, false, i === selected)));
+function toggleSeries() {
+  if (rec.series) return stopSeries('Serie abgebrochen.');
+  if (!rec.label) return setRecInfo('Erst eine Geste wählen (Tasten 1–4).', true);
+  if (!camera.running) return setRecInfo('Kamera aktivieren – gespeichert wird die Hand vor der Kamera.', true);
+  rec.series = { startAt: performance.now() + SERIES.countdownMs, saved: 0, lastAt: -Infinity };
+  updateRecUi();
 }
 
-fillAiModelSelect();
+function stopSeries(message, isError = false) {
+  rec.series = null;
+  setRecInfo(message, isError);
+  updateRecUi();
+}
+
+/** Je Kamerabild aufgerufen: nimmt während einer Serie höchstens alle SERIES.intervalMs einen Datensatz auf. */
+function recordSeriesFrame() {
+  const series = rec.series;
+  if (!series) return;
+  const now = performance.now();
+  if (now >= series.startAt && now - series.lastAt >= SERIES.intervalMs && state.hand) {
+    series.lastAt = now;
+    if (saveRecSample()) series.saved++;
+    if (series.saved >= SERIES.count) {
+      return stopSeries(`Serie fertig: ${SERIES.count} Datensätze ${GESTURE_NAMES[rec.label]}.`);
+    }
+  }
+  updateRecUi();
+}
+
+function setRecInfo(text, isError = false) {
+  ui.recInfo.textContent = text;
+  ui.recInfo.classList.toggle('error', isError);
+}
+
+function updateRecUi() {
+  const { series } = rec;
+  const name = rec.label && GESTURE_NAMES[rec.label];
+  const empty = trainingData.length === 0;
+  ui.recSave.textContent = name ? `Als ${name} speichern (Leertaste)` : 'Speichern (Leertaste)';
+  ui.recSave.disabled = !rec.label || !!series;
+  ui.recSeries.textContent = series ? 'Serie abbrechen' : `Serie: ${SERIES.count} Datensätze, ${1000 / SERIES.intervalMs} pro Sekunde`;
+  ui.recSeries.disabled = !rec.label && !series;
+  ui.recUndo.disabled = empty || !!series;
+  ui.recClear.disabled = empty || !!series;
+  ui.recDownload.disabled = empty;
+  ui.recGestures.querySelectorAll('input').forEach((input) => { input.disabled = !!series; });
+
+  const counts = trainingData.counts();
+  const perGesture = REC_GESTURES.map((label) => `${GESTURE_NAMES[label]} ${counts.get(label) ?? 0}`).join(' · ');
+  const pending = trainingData.changed && !empty ? ' – noch nicht heruntergeladen' : '';
+  ui.recCounts.textContent = `${perGesture} (gesamt ${trainingData.length})${pending}`;
+
+  if (series) {
+    const wait = series.startAt - performance.now();
+    setRecInfo(
+      wait > 0
+        ? `Serie startet in ${Math.ceil(wait / 1000)} s – ${name} zeigen und die Hand dabei etwas bewegen.`
+        : `Serie läuft: ${series.saved}/${SERIES.count} ${name}${state.hand ? '' : ' · keine Hand im Bild, warte…'}`,
+    );
+  }
+}
+
+function undoRecSample() {
+  const sample = trainingData.undo();
+  if (sample) setRecInfo(`Gelöscht: letzter Datensatz (${GESTURE_NAMES[sample.label] ?? sample.label}).`);
+  updateRecUi();
+}
+
+function clearRecSamples() {
+  if (!trainingData.length) return;
+  if (!confirm(`Alle ${trainingData.length} aufgenommenen Datensätze verwerfen?`)) return;
+  trainingData.clear();
+  setRecInfo('Alle Datensätze verworfen.');
+  updateRecUi();
+}
+
+function downloadRecCsv() {
+  const pad = (n) => String(n).padStart(2, '0');
+  const d = new Date();
+  const name = `gesten_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}.csv`;
+  const url = URL.createObjectURL(new Blob([trainingData.toCsv()], { type: 'text/csv' }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  trainingData.markDownloaded();
+  setRecInfo(`${trainingData.length} Datensätze als ${name} heruntergeladen – trainieren mit model/gesture/train_gesture_model.py.`);
+  updateRecUi();
+}
+
+/** Tastatur nicht abfangen, solange in ein Textfeld oder eine Auswahl getippt wird. */
+function isTyping(target) {
+  if (target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return true;
+  return target instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'button'].includes(target.type);
+}
+
+buildRecGestures();
+updateRecUi();
 
 // ---------------------------------------------------------------------------
 // Ereignisse
@@ -676,33 +849,56 @@ ui.cameraFrameSize.addEventListener('change', () => setCameraConfig({ frameSize:
 ui.cameraPixelFormat.addEventListener('change', () => setCameraConfig({ pixelFormat: ui.cameraPixelFormat.value }));
 ui.cameraQuality.addEventListener('input', () => setCameraConfig({ jpegQuality: Number(ui.cameraQuality.value) }));
 
-ui.aiToggle.addEventListener('click', () => toggleAiModel().catch(showAiError));
-ui.aiWin.addEventListener('click', async () => {
-  if (ai.winEnabled) {
-    setAiWinEnabled(false);
-    showAiWaiting();
-    return;
-  }
-  setAiWinEnabled(true);
+ui.gestureWin.addEventListener('click', async () => {
+  if (gestureState.winEnabled) return setGestureWinEnabled(false);
   try {
-    if (!ai.model) await loadSelectedAiModel();
-    setAiEnabled(true);
+    if (!gestureState.model) await loadSelectedGestureModel();
+    setGestureEnabled(true);
+    setGestureWinEnabled(true);
   } catch (err) {
-    setAiWinEnabled(false);
-    showAiError(err);
+    showGestureError(err);
   }
 });
-ui.aiModelSelect.addEventListener('change', () =>
-  loadSelectedAiModel().then(() => setAiEnabled(true)).catch(showAiError),
+
+ui.recSave.addEventListener('click', saveRecSample);
+ui.recSeries.addEventListener('click', toggleSeries);
+ui.recUndo.addEventListener('click', undoRecSample);
+ui.recClear.addEventListener('click', clearRecSamples);
+ui.recDownload.addEventListener('click', downloadRecCsv);
+// Leertaste speichert, 1–4 wählen die Geste. Die Leertaste würde sonst die Seite scrollen bzw. den gerade fokussierten
+// Knopf oder Schalter auslösen, deshalb wird sie auch beim Loslassen abgefangen.
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey || isTyping(e.target)) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!e.repeat && !rec.series) saveRecSample();
+  } else if (REC_GESTURES[Number(e.key) - 1]) {
+    selectRecGesture(REC_GESTURES[Number(e.key) - 1]);
+  }
+});
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && !isTyping(e.target)) e.preventDefault();
+});
+// Warnt vor dem Schließen oder Neuladen, solange Aufnahmen nicht heruntergeladen sind.
+window.addEventListener('beforeunload', (e) => {
+  if (trainingData.changed && trainingData.length) e.preventDefault();
+});
+
+ui.gestureToggle.addEventListener('click', () => toggleGestureModel().catch(showGestureError));
+ui.gestureModelSelect.addEventListener('change', () =>
+  loadSelectedGestureModel().then(() => setGestureEnabled(true)).catch(showGestureError),
 );
-ui.aiOpen.addEventListener('click', () => ui.aiFileInput.click());
-ui.aiFileInput.addEventListener('change', () => {
-  const [file] = ui.aiFileInput.files;
-  ui.aiFileInput.value = '';
-  if (!file) return;
-  ai.sources.push({ label: `Datei: ${file.name}`, source: file, name: file.name });
-  fillAiModelSelect(ai.sources.length - 1);
-  loadSelectedAiModel().then(() => setAiEnabled(true)).catch(showAiError);
+ui.gestureOpen.addEventListener('click', () => ui.gestureFileInput.click());
+ui.gestureFileInput.addEventListener('change', async () => {
+  const files = [...ui.gestureFileInput.files];
+  ui.gestureFileInput.value = '';
+  const file = files.find((f) => f.name.toLowerCase().endsWith('.tflite'));
+  const labelsFile = files.find((f) => f.name.toLowerCase().endsWith('.txt'));
+  if (!file) return showGestureError(new Error('Bitte eine .tflite-Datei auswählen (dazu optional labels.txt).'));
+  const labels = labelsFile ? parseLabels(await labelsFile.text()) : [];
+  gestureState.sources.push({ label: `Datei: ${file.name}`, source: file, name: file.name, labels });
+  fillGestureModelSelect(gestureState.sources.length - 1);
+  loadSelectedGestureModel().then(() => setGestureEnabled(true)).catch(showGestureError);
 });
 
 ui.modelSelect.addEventListener('change', () => {
@@ -757,13 +953,17 @@ window.sim = {
   get mujoco() { return state.mujoco; },
   /** Zuletzt erkannte Hand der Kamera ({ landmarks, worldLandmarks, handedness, score }) oder null. */
   get hand() { return state.hand; },
-  /** Kamera wie beim ESP32 (siehe esp32Camera.js). */
+  /** Daraus berechnete 8 Aktuator-Stellungen in rad (Reihenfolge wie gestureModel.inputs) oder null. */
+  get handActuators() { return state.handActuators; },
+  /** Kamera (siehe camera.js). */
   camera: {
-    /** Einstellung { frameSize, pixelFormat, jpegQuality } – entspricht .frame_size, .pixel_format, .jpeg_quality. */
+    /** Läuft die Kamera? */
+    get running() { return camera.running; },
+    /** Einstellung { frameSize, pixelFormat, jpegQuality }. */
     get config() { return { ...camera.config }; },
-    /** Letztes Kamerabild wie camera_fb_t ({ buf, len, width, height, format, timestamp }) oder null. */
+    /** Letztes Kamerabild ({ buf, len, width, height, format, timestamp }) oder null. */
     get frame() { return camera.frame; },
-    /** Ändert die Einstellung, auch bei laufender Kamera, z. B. setConfig({ pixelFormat: 'GRAYSCALE' }). */
+    /** Ändert die Einstellung, auch bei laufender Kamera, z. B. setConfig({ frameSize: 'HD', pixelFormat: 'JPEG' }). */
     setConfig(changes) {
       setCameraConfig(changes);
       return { ...camera.config };
@@ -781,36 +981,40 @@ window.sim = {
   },
   /** Setzt Aktuator-Sollwerte nach Name (wirksam im Physik-Modus). */
   setControls,
-  /** KI-Modell für den ESP32, ausgewertet auf den Kamerabildern (siehe esp32Model.js). */
-  esp32Model: {
-    /** Geladenes Modell { name, size, input, outputs, operators, inputRange } oder null. */
+  /** Gesten-Modell mit den 8 Aktuator-Stellungen als Eingabe (siehe gestureModel.js). */
+  gestureModel: {
+    /** Reihenfolge der Eingabe. */
+    inputs: GESTURE_INPUTS,
+    /** Geladenes Modell { name, size, labels, operators } oder null. */
     get info() {
-      const m = ai.model;
-      return m && { name: m.name, size: m.size, input: { ...m.input }, outputs: m.outputs, operators: m.operators, inputRange: m.inputRange };
+      const m = gestureState.model;
+      return m && { name: m.name, size: m.size, labels: [...gestureState.labels], operators: m.operators };
     },
-    /** Letztes Ergebnis { values, timestamp, preprocessMs, inferenceMs } oder null. */
-    get result() { return ai.result; },
-    /** Lädt ein Modell (URL, File oder Uint8Array) und startet es. */
-    async load(source, name = String(source)) {
-      await loadAiModel(source, name);
-      setAiEnabled(true);
+    /** Letztes Ergebnis { inputs, values, label, score, inferenceMs } oder null. */
+    get result() { return gestureState.result; },
+    /** Lädt ein Modell (URL, File oder Uint8Array) mit Beschriftung (labels.txt-Text oder Array) und startet es. */
+    async load(source, labels = [], name = String(source)) {
+      await loadGestureModel({ source, name, labels: typeof labels === 'string' ? parseLabels(labels) : labels });
+      setGestureEnabled(true);
       return this.info;
     },
-    /** Wertet ein eigenes Bild aus, aufgebaut wie camera_fb_t ({ buf, width, height, format }) – auch ohne Kamera. */
-    run(frame) {
-      if (!ai.model) throw new Error('Kein Modell geladen.');
-      return ai.model.run(frame);
+    /** Wertet eigene Werte aus (8 Zahlen in rad); ohne Argument die zuletzt von der Kamera erkannte Hand. */
+    async run(values = state.handActuators) {
+      if (!gestureState.model) throw new Error('Kein Gesten-Modell geladen.');
+      if (!values) throw new Error('Keine Werte übergeben und keine Hand von der Kamera erkannt.');
+      const { values: scores } = await gestureState.model.run(values);
+      const best = scores.reduce((b, v, i) => (v > scores[b] ? i : b), 0);
+      return { values: scores, label: gestureState.labels[best] ?? `Output[${best}]`, score: scores[best] };
     },
-    /** Beschriftet die Ausgaben, z. B. setLabels(['offen', 'Faust', 'Zeigen']); [] = Output[i]. */
-    setLabels(labels) {
-      ai.labels = [...labels];
-      if (ai.model) buildAiOutputs(ai.bars.length);
-    },
-    /** Ersetzt die Ansteuerung der Hand: fn(values) → { aktuator: Sollwert in rad }; null = Platzhalter. */
-    setHandMapping(fn) { ai.handMapping = fn ?? placeholderHandMapping; },
-    /** Ansteuerung der Hand ein/aus (wie die Checkbox im Panel). */
-    get driveHand() { return ui.aiDriveHand.checked; },
-    set driveHand(on) { ui.aiDriveHand.checked = Boolean(on); },
+  },
+  /** Aufgenommene Trainingsdaten für das Gesten-Modell (siehe recording.js). */
+  recording: {
+    /** Anzahl Datensätze. */
+    get count() { return trainingData.length; },
+    /** Anzahl je Geste, z. B. { rock: 50, paper: 12 }. */
+    get counts() { return Object.fromEntries(trainingData.counts()); },
+    /** Inhalt der CSV-Datei, wie „CSV herunterladen“ sie speichert. */
+    toCsv() { return trainingData.toCsv(); },
   },
 };
 

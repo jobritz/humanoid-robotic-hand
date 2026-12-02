@@ -47,16 +47,17 @@
           <button id="camera-toggle">Kamera aktivieren</button>
         </div>
         <p id="camera-info" class="info">Erkennt die eigene Hand live (MediaPipe).</p>
-        <p class="hint">Bild wie von der ESP32-CAM (OV2640), Einstellungen wie in <code>camera_config_t</code>:</p>
-        <label>Auflösung (frame_size)
+        <label class="check"><input id="camera-follow" type="checkbox" checked /> Simulierte Hand folgt der echten Hand</label>
+        <p id="camera-actuators" class="info"></p>
+        <label>Auflösung
           <select id="camera-framesize"></select>
         </label>
-        <label>Farbcodierung (pixel_format)
+        <label>Farbcodierung
           <select id="camera-pixformat"></select>
         </label>
         <div id="camera-quality-row" class="control">
           <div class="control-head">
-            <span>JPEG-Qualität (jpeg_quality, 0 = beste)</span><output id="camera-quality-value"></output>
+            <span>JPEG-Qualität (0 = beste)</span><output id="camera-quality-value"></output>
           </div>
           <input id="camera-quality" type="range" min="0" max="63" step="1" />
         </div>
@@ -64,37 +65,38 @@
       </section>
 
       <section>
-        <h2>ESP32-KI-Modell</h2>
+        <h2>Gesten-Modell (Aktuatoren)</h2>
         <label>Modell (.tflite)
-          <select id="ai-model-select"></select>
+          <select id="gesture-model-select"></select>
         </label>
         <div class="row">
-          <button id="ai-toggle">Modell starten</button>
-          <button id="ai-open">Datei öffnen…</button>
+          <button id="gesture-toggle">Modell starten</button>
+          <button id="gesture-open">Datei öffnen…</button>
         </div>
-        <input id="ai-file-input" type="file" accept=".tflite" hidden />
-        <p id="ai-info" class="info">Wertet die Kamerabilder wie die Firmware in <code>esp/esp32ai/model/output</code> aus (LiteRT.js).</p>
-        <div id="ai-result" hidden>
-          <canvas id="ai-input" title="Eingabebild des Modells"></canvas>
-          <div id="ai-outputs"></div>
+        <input id="gesture-file-input" type="file" accept=".tflite,.txt" multiple hidden />
+        <p id="gesture-info" class="info">Erkennt die Geste aus den 8 Aktuator-Stellungen der Hand (erzeugt mit <code>model/gesture</code>).</p>
+        <p class="hint">Beim Öffnen <code>gesture.tflite</code> und <code>labels.txt</code> zusammen auswählen.</p>
+        <div id="gesture-result" hidden>
+          <p id="gesture-detected" class="gesture-detected"></p>
+          <div id="gesture-outputs"></div>
         </div>
-        <label><input id="ai-drive-hand" type="checkbox" /> Ausgaben steuern die Hand (Platzhalter)</label>
         <div class="row">
-          <button id="ai-win" class="primary">Schere, Stein, Papier gewinnen</button>
+          <button id="gesture-win" class="primary">Schere, Stein, Papier gewinnen</button>
         </div>
-        <p id="ai-status" class="info"></p>
+        <p id="gesture-status" class="info"></p>
       </section>
 
       <section>
         <h2>Trainingsdaten aufnehmen</h2>
+        <p class="hint">Für das Gesten-Modell: Geste wählen, mit der echten Hand vor der Kamera zeigen und speichern.
+          Gespeichert werden die daraus berechneten Aktuator-Stellungen, also genau die Eingabe des Modells.</p>
+        <div id="rec-gestures" class="gesture-pick" role="radiogroup" aria-label="Geste"></div>
         <div class="row">
-          <button id="rec-random">Zufallspose</button>
           <button id="rec-save" class="primary">Speichern (Leertaste)</button>
         </div>
-        <label>Label (optional, z. B. Gestenname)
-          <input id="rec-label" type="text" placeholder="z. B. faust" autocomplete="off" />
-        </label>
-        <label class="check"><input id="rec-auto" type="checkbox" checked /> Nach dem Speichern neue Zufallspose</label>
+        <div class="row">
+          <button id="rec-series">Serie</button>
+        </div>
         <div class="row">
           <button id="rec-undo">Letztes löschen</button>
           <button id="rec-clear">Alles verwerfen</button>
@@ -102,6 +104,7 @@
         <div class="row">
           <button id="rec-download">CSV herunterladen</button>
         </div>
+        <p id="rec-counts" class="info"></p>
         <p id="rec-info" class="info"></p>
       </section>
 
