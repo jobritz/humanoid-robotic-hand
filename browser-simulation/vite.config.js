@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { piRelay } from './piRelay.js';
 
 const MODELS_DIR = path.resolve(import.meta.dirname, 'public/models');
 
@@ -63,7 +64,7 @@ function liteRtWasm() {
 }
 
 export default defineConfig({
-  plugins: [modelsManifest(), liteRtWasm()],
+  plugins: [modelsManifest(), liteRtWasm(), piRelay()],
   optimizeDeps: { exclude: ['@mujoco/mujoco'] },
   // MuJoCo-Glue-Code + three.js ergeben ein großes Bundle; die WASM-Datei liegt separat.
   build: { target: 'esnext', chunkSizeWarningLimit: 1500 },

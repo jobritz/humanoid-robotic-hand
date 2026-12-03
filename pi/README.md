@@ -10,6 +10,9 @@ view and reusable landmark data for a later processing stage.
 | --- | --- |
 | `hand_tracker.py` | Loads the MediaPipe model, processes camera frames, and creates the combined camera/landmark view. |
 | `run_hand_tracking.py` | Starts the camera and optional on-screen interface. |
+| `simulation_link.py` | Sends hand landmarks and gesture to the browser simulation (WebSocket, never blocks the tracking, reconnects automatically). |
+| `gesture_classifier.py` | Runs the gesture model from `model/gesture` on the hand landmarks. |
+| `test_simulation_link.py` | Tests for the message format and the simulation address (`python -m unittest test_simulation_link`). |
 | `requirements.txt` | Pins a MediaPipe range compatible with the supported Raspberry Pi Python versions and NumPy. |
 | `models/hand_landmarker.task` | Local MediaPipe Hand Landmarker model used without a network connection at runtime. |
 
@@ -167,6 +170,50 @@ MediaPipe landmark order is:
 - 9-12: middle MCP, PIP, DIP, and tip
 - 13-16: ring MCP, PIP, DIP, and tip
 - 17-20: pinky MCP, PIP, DIP, and tip
+
+## Control the Browser Simulation
+
+The Pi recognises the hand and the gesture and sends both to the simulation, whose hand model then follows the real
+hand. The simulation keeps running locally in a browser (`http://localhost:5173`); its dev server forwards the data from
+the Pi to the page (see `browser-simulation/README.md`, "Raspberry Pi anbinden").
+
+1. Start the simulation on the computer: `npm run dev`. If the Pi is another device, use `npm run dev -- --host`
+   and note the IP address of the computer. The server has no login, so use it only in a trusted network.
+   Open the simulation page itself via `http://localhost:5173`, not via the IP address: the browser only allows
+   webcam access on `localhost` or HTTPS.
+2. Start the Pi with the address of that computer:
+
+```bash
+python run_hand_tracking.py --sim 192.168.1.20            # port 5173 is the default
+python run_hand_tracking.py --sim 192.168.1.20 --no-display  # headless
+python run_hand_tracking.py --sim localhost               # simulation runs on the Pi itself
+```
+
+Each camera frame produces one message with the 21 hand points **relative to the wrist** (`relativeLandmarks`, in
+meters) and the gesture (`rock`, `paper`, `scissors`, `nothing`) from `model/gesture/output/gesture.tflite`. The
+gesture model uses the same mapping as the browser (`model/gesture/hand_mapping.py`). Options:
+
+| Option | Meaning |
+| --- | --- |
+| `--sim HOST` | `host`, `host:port` or `ws://host:port/pi` of the simulation. Without it nothing is sent. |
+| `--no-gesture` | Send only the hand landmarks, do not run the gesture model. |
+| `--gesture-model FILE` | Another `.tflite` file (with `labels.txt` next to it). |
+
+If the gesture model cannot be loaded (for example `ai-edge-litert` is not installed), a hint is printed and only the
+hand is sent. The gesture model needs the optional package `ai-edge-litert`, which is therefore not part of
+`requirements.txt`: install it with `python -m pip install ai-edge-litert`. It is not available for every Python version
+and platform; if pip cannot find it, install TensorFlow instead (`pip install tensorflow`, `predict_gesture.py` falls
+back to it) or start with `--no-gesture`. The sender runs in its own thread and always sends the newest frame, so a slow or lost connection never
+slows down the tracking; lost connections are re-established automatically.
+
+From Python:
+
+```python
+from simulation_link import SimulationLink
+
+with SimulationLink("192.168.1.20") as link:
+    link.send(hand_data, ("rock", 0.97))   # hand_data from HandTracker.detect(), or None without a hand
+```
 
 ## Troubleshooting
 

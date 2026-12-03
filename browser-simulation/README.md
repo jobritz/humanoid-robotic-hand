@@ -18,7 +18,7 @@ Voraussetzung: Node.js ≥ 20
 cd browser-simulation
 npm install
 npm run dev        # Dev-Server auf http://localhost:5173
-npm test           # prüft handMapping.js (rechnet wie hand_mapping.py) und das Format der Trainingsdaten
+npm test           # prüft handMapping.js (rechnet wie hand_mapping.py), die Trainingsdaten und die Pi-Anbindung (Relay, Nachrichten)
 ```
 
 Unter Windows blockiert PowerShell `npm` eventuell („npm.ps1 ist nicht digital signiert“). Dann `npm.cmd install` bzw.
@@ -129,6 +129,53 @@ Landmarken-Indizes: 0 Handgelenk · 1–4 Daumen (CMC, MCP, IP, Spitze) · 5–8
 - Händigkeit: Ältere MediaPipe-Dokumentation geht von gespiegelten Selfie-Bildern aus. Mit der verwendeten Version
   liefert MediaPipe für das ungespiegelte Kamerabild direkt die tatsächliche Hand (mit den offiziellen Testbildern
   `right_hands.jpg`/`left_hands.jpg` geprüft). Gespiegelt wird nur die Anzeige per CSS.
+
+## Raspberry Pi anbinden
+
+Der Raspberry Pi erkennt die Hand und die Geste und steuert damit die simulierte Hand. Die Simulation läuft im Browser
+(`localhost`) und kann keine Verbindungen annehmen, deshalb nimmt der **Dev-Server** zwei WebSocket-Endpunkte an und
+reicht die Daten vom Pi an die Seite weiter ([`piRelay.js`](piRelay.js), eingebunden in `vite.config.js`; läuft auch bei
+`npm run preview`):
+
+```text
+Raspberry Pi ──ws://<Rechner>:5173/pi──▶ Dev-Server (Relay) ──ws://localhost:5173/sim──▶ Browser (Simulation)
+```
+
+**Starten**
+
+1. Simulation starten: `npm run dev` (nur derselbe Rechner) bzw. `npm run dev -- --host`, wenn der Pi auf einem anderen
+   Gerät läuft. Das öffnet den Server im lokalen Netz; er hat keine Anmeldung, also nur in einem vertrauenswürdigen Netz
+   verwenden. Die Seite selbst im Browser über `http://localhost:5173` öffnen.
+2. Auf dem Pi: `python run_hand_tracking.py --sim <IP-des-Rechners>` (siehe [`pi/README.md`](../pi/README.md)).
+3. Im Panel **Raspberry Pi** steht die Verbindung („Hand vom Raspberry Pi (Rechte Hand, 98 %)“) und die erkannte Geste.
+   **Simulierte Hand folgt dem Raspberry Pi** schaltet die Steuerung ein oder aus. Sendet der Pi, hat er Vorrang vor der
+   Webcam; hört er für 0,5 s auf, folgt die Hand wieder der Kamera. Im Gewinnmodus reagiert die Hand auf die Geste vom Pi.
+
+**Nachricht** (WebSocket-Text, JSON, eine je Kamerabild; Pi → Simulation):
+
+```json
+{"type":"hand",
+ "hand":{"relativeLandmarks":[[0,0,0],[0.0123,-0.0211,0.0004], … 21 Punkte …],"handedness":"Right","score":0.98},
+ "gesture":{"label":"rock","score":0.97}}
+```
+
+- `relativeLandmarks`: die 21 MediaPipe-worldLandmarks in m, **relativ zum Handgelenk** (Landmarke 0 abgezogen, also
+  `[0,0,0]`), Reihenfolge wie MediaPipe. [`src/handMapping.js`](src/handMapping.js) rechnet daraus die 8 Aktuator-Stellungen,
+  genau wie bei der Webcam; die Rechnung nutzt nur Differenzen, die Werte sind mit und ohne Abzug des Handgelenks gleich.
+- `hand` ist `null`, wenn der Pi keine Hand sieht. `gesture` ist `null` ohne Gesten-Modell oder ohne Hand;
+  `label` wie in `model/gesture/output/labels.txt` (`rock`, `paper`, `scissors`, `nothing`).
+- Ungültige Nachrichten (falsche Anzahl Punkte, `null`/`NaN` in Koordinaten, kein JSON) verwirft die Seite komplett, damit
+  die Hand nie halb verstellt wird.
+- Vom Relay kommt `{"type":"status","pi":1,"sim":1}` (Anzahl verbundener Pis und Simulationen) bei jeder Änderung.
+
+**Geschwindigkeit:** Das Relay leitet den Text ohne Parsen weiter (TCP_NODELAY, keine Kompression). Staut sich der
+Sendepuffer einer Simulation (über 64 kB), wird für sie ein veraltetes Bild ausgelassen statt eine Warteschlange
+aufzubauen; auf dem Pi sendet ein eigener Thread immer nur das neueste Bild. Die Aktuator-Sollwerte werden direkt in der
+Nachrichtenbehandlung gesetzt, ohne auf das nächste Bild zu warten, die Regler im Panel ziehen einmal je Bild nach. Die
+Glättung ist dieselbe wie bei der Webcam (`Smoother(0.5)` in `main.js`). Abgebrochene Verbindungen (Strom weg,
+WLAN weg) erkennt ein Ping alle 10 s; Pi und Simulation verbinden sich selbstständig neu.
+
+**Aus der Konsole:** `window.sim.pi` liefert `connected`, `hand`, `actuators`, `gesture` und `active`.
 
 ## Gesten-Modell (Aktuatoren)
 

@@ -34,6 +34,7 @@ Real robotic hand control is not fully implemented yet. The browser application 
 - Emulates ESP32-CAM resolutions, pixel formats, and JPEG settings in the browser.
 - Runs `.tflite` models in the browser with LiteRT.js.
 - Exposes the simulation through `window.sim` for experiments and integrations.
+- Can be controlled by a Raspberry Pi: the Pi sends the hand landmarks (relative to the wrist) and the recognized gesture over WebSocket (`pi/`, see the Browser README).
 
 Details: [Browser README](./browser-simulation/README.md)
 
