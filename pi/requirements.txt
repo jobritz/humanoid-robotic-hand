@@ -11,3 +11,12 @@ mediapipe>=0.10.9,<0.10.21
 numpy<2
 
 # opencv-contrib-python wird von mediapipe automatisch mitinstalliert
+
+# Verbindung zur Browser-Simulation (simulation_link.py): schneller WebSocket-Client mit eigenem Thread
+websockets>=12
+
+# OPTIONAL: Gesten-Modell (gesture_classifier.py). Kleine TFLite-Laufzeit, TensorFlow wird dann nicht benötigt.
+# Bewusst auskommentiert: Gibt es für die Python-Version/Plattform kein Wheel, würde sonst die ganze Installation
+# scheitern. Ohne Gestenerkennung läuft alles andere (Hinweis beim Start). Bei Bedarf separat installieren:
+#   python -m pip install ai-edge-litert
+# ai-edge-litert

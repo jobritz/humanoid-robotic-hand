@@ -21,6 +21,7 @@ import {
 } from './gestureModel.js';
 import { landmarksToActuators, Smoother } from './handMapping.js';
 import { TrainingData } from './recording.js';
+import { PiLink } from './piLink.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -63,6 +64,9 @@ const ui = {
   gestureOutputs: $('gesture-outputs'),
   gestureStatus: $('gesture-status'),
   gestureWin: $('gesture-win'),
+  piFollow: $('pi-follow'),
+  piInfo: $('pi-info'),
+  piDetected: $('pi-detected'),
   recGestures: $('rec-gestures'),
   recSave: $('rec-save'),
   recSeries: $('rec-series'),
@@ -308,6 +312,10 @@ function frame(now) {
   renderer.update(data);
   renderer.render();
   ui.simInfo.textContent = `t = ${data.time.toFixed(2)} s · ${fps.toFixed(0)} FPS`;
+  if (pi.dirty) {
+    pi.dirty = false;
+    state.sliders.forEach((s) => s.refresh()); // Regler erst jetzt nachziehen, nicht bei jeder Nachricht vom Pi
+  }
   runGestureModel();
 }
 
@@ -366,7 +374,7 @@ function trackHand(frame) {
   showHandActuators();
   // Im Gewinnmodus steuert das Gesten-Modell die Hand (Gegenpose), dann folgt sie nicht der Kamera.
   if (!hand) followSmoother.reset();
-  else if (ui.cameraFollow.checked && state.model && !gestureState.winEnabled) {
+  else if (ui.cameraFollow.checked && state.model && !gestureState.winEnabled && !piDrivesHand()) {
     const values = followSmoother.next(state.handActuators);
     setControls(Object.fromEntries(GESTURE_INPUTS.map((name, i) => [name, values[i]])));
   }
@@ -379,6 +387,93 @@ function trackHand(frame) {
   );
   recordSeriesFrame();
 }
+
+// ---------------------------------------------------------------------------
+// Raspberry Pi (siehe piLink.js und piRelay.js): erkennt Hand und Geste und schickt sie über das Relay im Dev-Server
+// ---------------------------------------------------------------------------
+
+/** Nach so vielen ms ohne Nachricht gilt der Pi als nicht mehr aktiv (dann folgt die Hand wieder der Kamera). */
+const PI_TIMEOUT_MS = 500;
+
+const pi = {
+  connected: false, // Relay erreichbar
+  count: null, // verbundene Raspberry Pis laut Relay
+  lastAt: -Infinity, // Zeitpunkt der letzten Nachricht (performance.now())
+  hand: null, // { landmarks (relativ zum Handgelenk), handedness, score } oder null
+  actuators: null, // daraus berechnete 8 Aktuator-Stellungen in rad oder null
+  gesture: null, // { label, score } vom Gesten-Modell auf dem Pi oder null
+  dirty: false, // Regler müssen im nächsten Bild nachgezogen werden
+  smoother: new Smoother(0.5), // gleiche Glättung wie bei der Kamera (followSmoother)
+};
+
+/** Steuert der Pi gerade die Hand? Dann hat er Vorrang vor der Kamera. */
+function piDrivesHand() {
+  return ui.piFollow.checked && performance.now() - pi.lastAt < PI_TIMEOUT_MS;
+}
+
+/** Setzt die Sollwerte direkt (ohne die Regler umzufärben); die Regler zieht frame() nach. */
+function driveActuators(values) {
+  const { mujoco, model, data } = state;
+  GESTURE_INPUTS.forEach((actName, i) => {
+    const id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR.value, actName);
+    if (id >= 0) data.ctrl[id] = values[i];
+  });
+  if (state.mode === 'physics') pi.dirty = true;
+}
+
+/** Je Nachricht vom Pi (bis zu mehrere Dutzend pro Sekunde): so wenig Arbeit wie möglich, kein Warten aufs nächste Bild. */
+function onPiHand({ hand, gesture }) {
+  pi.lastAt = performance.now();
+  pi.hand = hand;
+  pi.gesture = gesture;
+  pi.actuators = hand ? landmarksToActuators(hand.landmarks) : null;
+  if (!hand) pi.smoother.reset();
+  else if (ui.piFollow.checked && state.model && !gestureState.winEnabled) driveActuators(pi.smoother.next(pi.actuators));
+  if (gesture && ui.piFollow.checked && gestureState.winEnabled && state.model && COUNTER_POSES[gesture.label]) {
+    setControls(WINNING_POSES[COUNTER_POSES[gesture.label].gesture].controls);
+  }
+  showPi();
+}
+
+let piShown = 0;
+/** Aktualisiert die Anzeige höchstens alle 100 ms (Text ändern kostet Zeit, die der Hand-Bewegung fehlen würde). */
+function showPi() {
+  const now = performance.now();
+  if (now - piShown < 100 && pi.connected) return;
+  piShown = now;
+  if (!pi.connected) {
+    ui.piInfo.textContent = 'Relay nicht erreichbar (läuft die Seite über npm run dev?). Verbinde erneut…';
+    ui.piInfo.classList.add('error');
+    ui.piDetected.textContent = '';
+    return;
+  }
+  ui.piInfo.classList.remove('error');
+  const active = now - pi.lastAt < PI_TIMEOUT_MS;
+  ui.piInfo.textContent = !pi.count
+    ? 'Warte auf den Raspberry Pi – Verbindung: ws://<diese-Adresse>:' + (location.port || 80) + '/pi'
+    : !active
+      ? 'Raspberry Pi verbunden, sendet aber gerade nichts.'
+      : pi.hand
+        ? `Hand vom Raspberry Pi (${HANDEDNESS[pi.hand.handedness] ?? pi.hand.handedness ?? '?'} Hand${pi.hand.score == null ? '' : `, ${Math.round(pi.hand.score * 100)} %`})`
+        : 'Raspberry Pi verbunden, keine Hand im Bild.';
+  const label = pi.gesture?.label;
+  ui.piDetected.textContent = active && pi.gesture
+    ? `Erkannt: ${GESTURE_NAMES[label] ?? label} (${Math.round(pi.gesture.score * 100)} %)`
+    : '';
+}
+
+const piLink = new PiLink({
+  onHand: onPiHand,
+  onStatus({ connected, pi: count }) {
+    pi.connected = connected;
+    if (count !== null) pi.count = count;
+    if (!connected) pi.count = null;
+    piShown = 0;
+    showPi();
+  },
+});
+piLink.start();
+setInterval(() => showPi(), 500); // „sendet nichts mehr“ erkennen, auch wenn keine Nachricht mehr kommt
 
 async function toggleCamera() {
   if (camera.running) {
@@ -955,6 +1050,19 @@ window.sim = {
   get hand() { return state.hand; },
   /** Daraus berechnete 8 Aktuator-Stellungen in rad (Reihenfolge wie gestureModel.inputs) oder null. */
   get handActuators() { return state.handActuators; },
+  /** Raspberry Pi (siehe piLink.js): Hand relativ zum Handgelenk, daraus berechnete Aktuator-Stellungen, Geste. */
+  pi: {
+    /** Relay erreichbar? */
+    get connected() { return pi.connected; },
+    /** Zuletzt gesendete Hand { landmarks, handedness, score } oder null. */
+    get hand() { return pi.hand; },
+    /** Daraus berechnete 8 Aktuator-Stellungen in rad (Reihenfolge wie gestureModel.inputs) oder null. */
+    get actuators() { return pi.actuators; },
+    /** Zuletzt erkannte Geste { label, score } oder null. */
+    get gesture() { return pi.gesture; },
+    /** Steuert der Pi gerade die Hand? */
+    get active() { return piDrivesHand(); },
+  },
   /** Kamera (siehe camera.js). */
   camera: {
     /** Läuft die Kamera? */

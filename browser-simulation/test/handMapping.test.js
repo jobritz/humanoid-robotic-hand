@@ -26,3 +26,13 @@ test('Landmarken als {x, y, z}-Objekte (wie von MediaPipe) ergeben dasselbe wie 
 test('falsche Anzahl Landmarken wird abgelehnt', () => {
   assert.throws(() => landmarksToActuators(data.cases[0].landmarks.slice(0, 20)), /21 Landmarken/);
 });
+
+test('Verschieben aller Punkte ändert nichts (relativ zum Handgelenk wie auf dem Raspberry Pi)', () => {
+  for (const { landmarks, actuators } of data.cases) {
+    const wrist = landmarks[0];
+    const relative = landmarks.map((p) => [p[0] - wrist[0], p[1] - wrist[1], p[2] - wrist[2]]);
+    landmarksToActuators(relative).forEach((v, k) => {
+      assert.ok(Math.abs(v - actuators[k]) <= data.tolerance, `Wert ${k}: ${v} statt ${actuators[k]}`);
+    });
+  }
+});
