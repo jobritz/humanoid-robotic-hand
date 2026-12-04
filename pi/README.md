@@ -1,241 +1,84 @@
 # Raspberry Pi Hand Tracking
 
-Python utilities for running MediaPipe Hand Landmarker on a Raspberry Pi
-camera. The package uses a local model and provides both an interactive camera
-view and reusable landmark data for a later processing stage.
+Run MediaPipe hand tracking on a Raspberry Pi camera and, optionally, send hand data to the browser simulation.
 
-## Contents
+## Requirements
 
-| File | Purpose |
-| --- | --- |
-| `hand_tracker.py` | Loads the MediaPipe model, processes camera frames, and creates the combined camera/landmark view. |
-| `run_hand_tracking.py` | Starts the camera and optional on-screen interface. |
-| `simulation_link.py` | Sends hand landmarks and gesture to the browser simulation (WebSocket, never blocks the tracking, reconnects automatically). |
-| `gesture_classifier.py` | Runs the gesture model from `model/gesture` on the hand landmarks. |
-| `test_simulation_link.py` | Tests for the message format and the simulation address (`python -m unittest test_simulation_link`). |
-| `requirements.txt` | Pins a MediaPipe range compatible with the supported Raspberry Pi Python versions and NumPy. |
-| `models/hand_landmarker.task` | Local MediaPipe Hand Landmarker model used without a network connection at runtime. |
+- A 64-bit Raspberry Pi OS installation
+- Python 3.11 or 3.12 (the MediaPipe dependency does not support Python 3.13)
+- A USB camera or Raspberry Pi camera available to OpenCV
+- Internet access for the initial setup
 
-## Features
+## 1. Install the project
 
-- Detects one hand and draws the 21-point MediaPipe skeleton.
-- Keeps the original browser-compatible normalized image landmarks.
-- Provides MediaPipe world landmarks in meters.
-- Provides wrist-relative world landmarks by subtracting landmark 0.
-- Shows camera and landmark information in one combined OpenCV window.
-- Supports a headless mode for later model integration.
-- Does not download the Hand Landmarker model at startup.
+If you have not cloned the repository yet:
 
-## Prerequisites
-
-- 64-bit Raspberry Pi OS
-- Raspberry Pi camera or USB camera
-- Python 3.11 or 3.12
-- Internet access only during initial setup
-
-Raspberry Pi OS Trixie may ship Python 3.13, while MediaPipe 0.10.x only
-provides compatible wheels through Python 3.12.
-
-## Setup
-
-Run the following commands inside the repository:
-
-```bash
-cd ~/Git/humanoid-robotic-hand/pi
-python3 --version
-python3 -m venv .venv312
-source .venv312/bin/activate
+```sh
+git clone https://github.com/jobritz/humanoid-robotic-hand.git
 ```
 
-If Python 3.13 is the system version, install Python 3.12 with `pyenv` first.
-The Raspberry Pi build dependencies and pyenv setup are:
+Install the system packages and create a Python virtual environment:
 
-```bash
+```sh
 sudo apt update
-sudo apt install -y build-essential curl git libssl-dev zlib1g-dev \
-  libbz2-dev libreadline-dev libsqlite3-dev libncursesw5-dev xz-utils \
-  tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
-
-curl https://pyenv.run | bash
-```
-
-Add the following lines to `~/.bashrc`:
-
-```bash
-export PYENV_ROOT="$HOME/.pyenv"
-export PATH="$PYENV_ROOT/bin:$PATH"
-eval "$(pyenv init -)"
-```
-
-Then reload the shell, install Python 3.12, and create the environment:
-
-```bash
-source ~/.bashrc
-pyenv install 3.12
-~/.pyenv/versions/3.12.*/bin/python -m venv .venv312
-source .venv312/bin/activate
-```
-
-Install and verify the Python dependencies:
-
-```bash
+sudo apt install -y python3-venv python3-pip
+cd humanoid-robotic-hand/pi
+python3 --version
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-
-python --version
-python -c "import mediapipe as mp; print(mp.__version__)"
 ```
 
-The MediaPipe version should be a 0.10.x release.
+Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first, then replace `python3` in the virtual-environment command with `python3.12`.
 
-## Run the Interface
+The virtual environment is active when your shell prompt shows `(.venv)`. Activate it again whenever you open a new terminal:
 
-With the virtual environment activated:
+```sh
+cd humanoid-robotic-hand/pi
+source .venv/bin/activate
+```
 
-```bash
+## 2. Test the camera
+
+With the virtual environment active, start hand tracking:
+
+```sh
 python run_hand_tracking.py
 ```
 
-Use another OpenCV camera index when more than one camera is available:
+The camera window shows the detected hand and its landmarks. Press **q** or **Esc** to exit. If you have more than one camera, select another camera index:
 
-```bash
+```sh
 python run_hand_tracking.py --camera 1
 ```
 
-The combined window contains:
+To run without a display window:
 
-- The camera image and hand skeleton.
-- The handedness and confidence score.
-- A table of all 21 MediaPipe landmarks.
-- A coordinate mode button.
-
-Click **Show world** or **Show relative** in the landmark panel to switch
-coordinates. **w** has the same function. **q** or **Esc** closes the window.
-
-## Headless Mode
-
-Disable the graphical interface for server or pipeline use:
-
-```bash
+```sh
 python run_hand_tracking.py --no-display
 ```
 
-Tracking continues in this mode until it is interrupted with **Ctrl+C**. Camera
-frames are still processed and `HandTracker.detect()` still produces landmark
-data.
+## 3. Connect to the browser simulation
 
-## Python API
+On the computer that will run the browser, start the simulation so it is available on your local network:
 
-Import `HandTracker` in another Python script:
-
-```python
-import cv2
-
-from hand_tracker import HandTracker
-
-camera = cv2.VideoCapture(0)
-
-try:
-    with HandTracker() as tracker:
-        while True:
-            ok, frame = camera.read()
-            if not ok:
-                break
-
-            hand_data = tracker.detect(frame)
-
-            if hand_data is not None:
-                # Pass hand_data to another model or processing stage here.
-                pass
-finally:
-    camera.release()
+```sh
+cd humanoid-robotic-hand/browser-simulation
+npm install
+npm run dev -- --host 0.0.0.0
 ```
 
-`detect(frame)` accepts a BGR OpenCV frame and returns `None` when no hand is
-detected. Otherwise it returns:
+Keep the server on a trusted network; it does not require a login. Find the computer's local IP address and open `http://localhost:5173` in its browser.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `landmarks` | 21 points | Browser-compatible normalized image landmarks `{x, y, z}`. |
-| `worldLandmarks` | 21 points | Original MediaPipe world landmarks in meters. |
-| `relativeLandmarks` | 21 points | World landmarks with landmark 0 subtracted from every point. |
-| `handedness` | string | `Left` or `Right`. |
-| `score` | float | Handedness confidence from `0` to `1`. |
+On the Raspberry Pi, send tracking data to that computer. Replace the example address with the computer's IP:
 
-MediaPipe landmark order is:
-
-- 0: wrist
-- 1-4: thumb CMC, MCP, IP, and tip
-- 5-8: index MCP, PIP, DIP, and tip
-- 9-12: middle MCP, PIP, DIP, and tip
-- 13-16: ring MCP, PIP, DIP, and tip
-- 17-20: pinky MCP, PIP, DIP, and tip
-
-## Control the Browser Simulation
-
-The Pi recognises the hand and the gesture and sends both to the simulation, whose hand model then follows the real
-hand. The simulation keeps running locally in a browser (`http://localhost:5173`); its dev server forwards the data from
-the Pi to the page (see `browser-simulation/README.md`, "Raspberry Pi anbinden").
-
-1. Start the simulation on the computer: `npm run dev`. If the Pi is another device, use `npm run dev -- --host`
-   and note the IP address of the computer. The server has no login, so use it only in a trusted network.
-   Open the simulation page itself via `http://localhost:5173`, not via the IP address: the browser only allows
-   webcam access on `localhost` or HTTPS.
-2. Start the Pi with the address of that computer:
-
-```bash
-python run_hand_tracking.py --sim 192.168.1.20            # port 5173 is the default
-python run_hand_tracking.py --sim 192.168.1.20 --no-display  # headless
-python run_hand_tracking.py --sim localhost               # simulation runs on the Pi itself
+```sh
+cd humanoid-robotic-hand/pi
+source .venv/bin/activate
+python run_hand_tracking.py --sim 192.168.1.20
 ```
 
-Each camera frame produces one message with the 21 hand points **relative to the wrist** (`relativeLandmarks`, in
-meters) and the gesture (`rock`, `paper`, `scissors`, `nothing`) from `model/gesture/output/gesture.tflite`. The
-gesture model uses the same mapping as the browser (`model/gesture/hand_mapping.py`). Options:
+The default simulation port is `5173`. To run without a camera window, add `--no-display`.
 
-| Option | Meaning |
-| --- | --- |
-| `--sim HOST` | `host`, `host:port` or `ws://host:port/pi` of the simulation. Without it nothing is sent. |
-| `--no-gesture` | Send only the hand landmarks, do not run the gesture model. |
-| `--gesture-model FILE` | Another `.tflite` file (with `labels.txt` next to it). |
-
-If the gesture model cannot be loaded (for example `ai-edge-litert` is not installed), a hint is printed and only the
-hand is sent. The gesture model needs the optional package `ai-edge-litert`, which is therefore not part of
-`requirements.txt`: install it with `python -m pip install ai-edge-litert`. It is not available for every Python version
-and platform; if pip cannot find it, install TensorFlow instead (`pip install tensorflow`, `predict_gesture.py` falls
-back to it) or start with `--no-gesture`. The sender runs in its own thread and always sends the newest frame, so a slow or lost connection never
-slows down the tracking; lost connections are re-established automatically.
-
-From Python:
-
-```python
-from simulation_link import SimulationLink
-
-with SimulationLink("192.168.1.20") as link:
-    link.send(hand_data, ("rock", 0.97))   # hand_data from HandTracker.detect(), or None without a hand
-```
-
-## Troubleshooting
-
-### Wayland Qt warning
-
-The bundled OpenCV Qt plugins may not support Wayland. The launcher sets
-`QT_QPA_PLATFORM=xcb` when both Wayland and XWayland are available. It can also
-be selected explicitly:
-
-```bash
-QT_QPA_PLATFORM=xcb python run_hand_tracking.py
-```
-
-XWayland or another desktop session with a supported Qt plugin is required.
-
-### CPU feature messages
-
-`prctl(PR_SVE_GET_VL) failed` is a CPU feature probe and does not prevent
-tracking on a processor without SVE support.
-
-`Created TensorFlow Lite XNNPACK delegate for CPU` confirms that CPU inference
-is active.
-
-MediaPipe feedback-manager and `NORM_RECT` log messages are runtime warnings.
-They do not indicate an application failure when hand detection continues.
+If the runtime is unavailable for your Python version or Raspberry Pi, hand tracking still works; run with `--no-gesture` to send landmarks without gesture predictions.
