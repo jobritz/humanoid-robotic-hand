@@ -3,9 +3,8 @@
 Uses the very same code path as the browser: 21 hand landmarks -> model input (``model/gesture/hand_mapping.py``)
 -> ``gesture.tflite``. The model input depends on the model and is detected from its input size:
 
-- 63 values: normalized landmarks (default model ``model/gesture/output/landmarks/gesture.tflite``), needs the
-  handedness
-- 8 values: actuator positions (``model/gesture/output/actuators/gesture.tflite``)
+- 8 values: actuator positions (default model ``model/gesture/output/actuators/gesture.tflite``)
+- 63 values: normalized landmarks (``model/gesture/output/landmarks/gesture.tflite``), needs the handedness
 
 Both only use differences between landmarks, so the wrist-relative landmarks of ``HandTracker`` give the same result
 as the original world landmarks.

@@ -14,8 +14,8 @@ The model comes in **two input variants** (SCRUM-43), so their accuracy and spee
 Both are calculated from the same MediaPipe world landmarks. The browser and the Pi detect the
 variant from the model's input size (8 or 63) and prepare the input automatically.
 
-**Default: the landmark variant** (`output/landmarks/gesture.tflite`) is used by the browser,
-the Raspberry Pi, and `predict_gesture.py`. The actuator variant remains available as an option. See
+**Default: the actuator variant** (`output/actuators/gesture.tflite`) is used by the browser,
+the Raspberry Pi, and `predict_gesture.py`. The landmark variant remains available as an option. See
 [Compare the input variants](#compare-the-input-variants) for the reasons.
 
 > **Model status:** `output/actuators/` and `output/landmarks/` were trained on three real hand
@@ -144,17 +144,17 @@ still only a guide for new people and conditions.
 
 ## 4. Test the model
 
-Predict a gesture from eight actuator values (actuator model):
+Predict a gesture from eight actuator values:
 
 ```sh
-python predict_gesture.py --model output/actuators/gesture.tflite 1.57 0 1.57 0 1.57 0 1.57 0
+python predict_gesture.py 1.57 0 1.57 0 1.57 0 1.57 0
 ```
 
 Evaluate a model against labeled rows in a recording:
 
 ```sh
-python predict_gesture.py --csv data/your-recording.csv                                    # landmark model
-python predict_gesture.py --model output/actuators/gesture.tflite --csv data/your-recording.csv
+python predict_gesture.py --csv data/your-recording.csv                                    # actuator model
+python predict_gesture.py --model output/landmarks/gesture.tflite --csv data/your-recording.csv
 ```
 
 To try the models in the browser, run the browser simulation and use the gesture model controls. All
@@ -199,10 +199,11 @@ comparison of the final models (same training examples, same 488 validation exam
 model is slightly ahead: 98.0% vs. 96.7% accuracy, 10 vs. 16 errors, 1.8% vs. 4.0% missed gestures,
 and 6.8% vs. 8.0% false alarms.
 
-**Decision:** the landmark variant is the default. It is ahead on most measures, misses fewer
-gestures, and keeps the full hand (including the little finger), so it can tell shapes such as
-thumbs-up apart from `rock`; the actuator variant cannot. The open risk is the higher false-alarm rate
-on unseen batches. Note that the `nothing` data was cleaned for the actuator variant: shapes with the
-index, middle, and ring fingers bent were removed, although the landmark variant could learn them.
-Check the decision with recordings from a second person (with **Person** filled in) and such
-`nothing` shapes in a separate file, then rerun the comparison.
+**Decision:** the actuator variant stays the default. Accuracy is about the same, but on unseen
+recording batches it raises clearly fewer false alarms (16% vs. 26%), consistently across all runs, and it
+copes better with little training data. A false alarm is worse for the win mode than a briefly missed
+gesture, because the hand would react although nobody is playing. The actuator variant is also simpler: it
+needs no handedness, and the same eight values drive the hand. The landmark variant remains available as an
+option, because it keeps the full hand (including the little finger) and can tell shapes such as
+thumbs-up apart from `rock`. Check the decision with recordings from a second person (with **Person**
+filled in) and such `nothing` shapes in a separate file, then rerun the comparison.

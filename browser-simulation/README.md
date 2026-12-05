@@ -215,7 +215,7 @@ accordingly. Both are calculated directly from the MediaPipe world landmarks, wi
 the simulated hand. This is the same path used on the Raspberry Pi.
 
 1. Every model in a subfolder of `model/gesture/output/` (for example, `actuators/` and
-   `landmarks/`) appears in the selector automatically; the landmark model is selected by default.
+   `landmarks/`) appears in the selector automatically; the actuator model is selected by default.
    To use another model, choose **Datei öffnen…** (Open file…) and select both `gesture.tflite` and
    `labels.txt`.
 2. Enable the camera and click **Modell starten** (Start model).

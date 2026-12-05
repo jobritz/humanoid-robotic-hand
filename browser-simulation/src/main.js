@@ -769,8 +769,8 @@ function fillGestureModelSelect(selected = 0) {
   );
 }
 
-// Standard seit SCRUM-43: das Landmarken-Modell (output/landmarks/), falls vorhanden, sonst das erste mitgelieferte.
-fillGestureModelSelect(Math.max(0, BUNDLED_GESTURE_MODELS.findIndex((b) => b.folder === 'landmarks')));
+// Standard: das Aktuatoren-Modell (output/actuators/), falls vorhanden, sonst das erste mitgelieferte.
+fillGestureModelSelect(Math.max(0, BUNDLED_GESTURE_MODELS.findIndex((b) => b.folder === 'actuators')));
 
 // ---------------------------------------------------------------------------
 // Modellvergleich (live): alle mitgelieferten Modelle werten dieselbe Hand aus (SCRUM-43)
