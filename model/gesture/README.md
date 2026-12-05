@@ -14,12 +14,25 @@ The model comes in **two input variants** (SCRUM-43), so their accuracy and spee
 Both are calculated from the same MediaPipe world landmarks. The browser and the Pi detect the
 variant from the model's input size (8 or 63) and prepare the input automatically.
 
+**Default: the landmark variant** (`output/landmarks/gesture.tflite`) is used by the browser,
+the Raspberry Pi, and `predict_gesture.py`. The actuator variant remains available as an option. See
+[Compare the input variants](#compare-the-input-variants) for the reasons.
+
 > **Model status:** `output/actuators/` and `output/landmarks/` were trained on three real hand
 > recordings, `data/gesten_2026-11-28_17-08-06.csv`, `data/gesten_2026-12-05_11-47-57.csv`, and
 > `data/gesten_2026-12-05_11-57-28.csv` (2,443 examples: 765 `scissors`, 621 `rock`, 615 `paper`,
-> and 442 `nothing`). To reproduce them, see [Train the model](#3-train-the-model). The test examples
-> come from the same people and sessions, so expect lower accuracy with other hands and conditions
-> (see [Compare the input variants](#compare-the-input-variants)).
+> and 442 `nothing`), both with the original procedure (random stratified 80:20 split, early
+> stopping, seed 42), so they have seen exactly the same training examples:
+>
+> - `output/actuators/` is the team's model from `main`, unchanged (validation accuracy 96.7%).
+> - `output/landmarks/` was trained the same way (validation accuracy 98.0%):
+>   `python train_gesture_model.py --input landmarks --split random --data "data/gesten_*.csv"`
+>
+> On the same 488 validation examples, the landmark model makes 10 errors and the actuator model 16;
+> false alarms with the 80% threshold are 6.8% vs. 8.0% (1 of 88 `nothing` examples is 1.1 points).
+> The random split overestimates both, because neighboring frames of a batch end up in training and
+> validation. The validation examples also come from the same people and sessions, so expect lower
+> accuracy with other hands and conditions (see [Compare the input variants](#compare-the-input-variants)).
 >
 > The third recording contains only `nothing` examples. 196 of its rows, in which the index, middle,
 > and ring fingers were all bent at least 75°, were removed: the Amazing Hand has no little finger, so
@@ -111,28 +124,37 @@ The quotes let the script expand the pattern itself, which also works in Windows
 also list CSV files individually after `--data`. Training writes to `output/<variant>/` and replaces
 the model there. To keep the current model, choose another directory with `--out`.
 
+`--split` chooses how examples are divided into training and test data:
+
+- `series` (default): whole recording batches are held out, fixed number of epochs. Gives an honest
+  estimate for new recordings.
+- `random`: the original procedure, a random stratified 80:20 split with early stopping (at most 500
+  epochs, patience 60). The bundled models were trained this way; its validation score is too
+  optimistic.
+
 Training creates:
 
 - `gesture.tflite` — the model
 - `labels.txt` — the label for each output
 - `report.txt` — dataset counts, test accuracy, false alarms, and the confusion matrix
 
-The test uses whole recording batches that were not used for training. Samples within a batch are
-nearly identical, so a random split would make the result look far too good. The score is still only
-a guide for new people and conditions.
+With `--split series`, the test uses whole recording batches that were not used for training. Samples
+within a batch are nearly identical, so a random split makes the result look too good. The score is
+still only a guide for new people and conditions.
 
 ## 4. Test the model
 
-Predict a gesture from eight actuator values:
+Predict a gesture from eight actuator values (actuator model):
 
 ```sh
-python predict_gesture.py 1.57 0 1.57 0 1.57 0 1.57 0
+python predict_gesture.py --model output/actuators/gesture.tflite 1.57 0 1.57 0 1.57 0 1.57 0
 ```
 
 Evaluate a model against labeled rows in a recording:
 
 ```sh
-python predict_gesture.py --model output/landmarks/gesture.tflite --csv data/your-recording.csv
+python predict_gesture.py --csv data/your-recording.csv                                    # landmark model
+python predict_gesture.py --model output/actuators/gesture.tflite --csv data/your-recording.csv
 ```
 
 To try the models in the browser, run the browser simulation and use the gesture model controls. All
@@ -165,11 +187,22 @@ missed gestures, and swapped gestures, both without and with a confidence thresh
 default 80%: below that, the result counts as `nothing`). A variant counts as better only if it leads
 by at least 3 percentage points on average and in every run.
 
-**Current result** with the recording from 2026-11-28 (one person, see `output/comparison.md`):
-normalized landmarks are better in accuracy on new batches, on the other hand, and with little
-training data, and have fewer false alarms when tested on the other hand. False alarms on new batches
-are similar for both. Raw landmarks are clearly worse, so the normalization matters. Speed makes no
-practical difference: both models need microseconds per frame, while MediaPipe needs milliseconds.
-False alarms vary a lot between batches, so more and more varied `nothing` data matters more than the
-choice of input. Before deciding, record data from the second person (with **Person** filled in) and
-rerun the comparison.
+**Current result** with all three recordings (2,443 samples, see `output/comparison.md`): there is no
+clear winner. Accuracy is about the same (new batches: actuators 91.0%, landmarks 88.6%; other hand:
+90.5% vs. 91.0%). The actuator variant has fewer false alarms on new batches (16% vs. 26% with the 80%
+threshold) and copes better with only 10% of the training data. Raw landmarks are clearly worse, so the
+normalization matters. Speed makes no practical difference: both models need microseconds per frame,
+while MediaPipe needs milliseconds.
+
+With only the first recording (800 samples), the landmark variant had been ahead. In a direct
+comparison of the final models (same training examples, same 488 validation examples), the landmark
+model is slightly ahead: 98.0% vs. 96.7% accuracy, 10 vs. 16 errors, 1.8% vs. 4.0% missed gestures,
+and 6.8% vs. 8.0% false alarms.
+
+**Decision:** the landmark variant is the default. It is ahead on most measures, misses fewer
+gestures, and keeps the full hand (including the little finger), so it can tell shapes such as
+thumbs-up apart from `rock`; the actuator variant cannot. The open risk is the higher false-alarm rate
+on unseen batches. Note that the `nothing` data was cleaned for the actuator variant: shapes with the
+index, middle, and ring fingers bent were removed, although the landmark variant could learn them.
+Check the decision with recordings from a second person (with **Person** filled in) and such
+`nothing` shapes in a separate file, then rerun the comparison.

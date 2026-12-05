@@ -83,8 +83,8 @@ The default simulation port is `5173`. To run without a camera window, add `--no
 
 If the runtime is unavailable for your Python version or Raspberry Pi, hand tracking still works; run with `--no-gesture` to send landmarks without gesture predictions.
 
-The gesture model defaults to the actuator variant (`model/gesture/output/actuators/gesture.tflite`). To use the landmark variant, pass it explicitly; the Pi detects the variant from the model's input size and also passes the handedness that this variant needs:
+The gesture model defaults to the landmark variant (`model/gesture/output/landmarks/gesture.tflite`); the Pi passes the handedness that this variant needs. To use the actuator variant, pass it explicitly; the Pi detects the variant from the model's input size:
 
 ```sh
-python run_hand_tracking.py --sim 192.168.1.20 --gesture-model ../model/gesture/output/landmarks/gesture.tflite
+python run_hand_tracking.py --sim 192.168.1.20 --gesture-model ../model/gesture/output/actuators/gesture.tflite
 ```

@@ -7,9 +7,9 @@ Eingabegroesse erkannt: 8 = Aktuator-Stellungen, 63 = normierte Landmarken.
 Laeuft mit TensorFlow oder - z. B. auf dem Raspberry Pi - nur mit dem kleinen Paket ai-edge-litert.
 
 Beispiele:
-  python predict_gesture.py 1.57 0 1.57 0 1.57 0 1.57 0                         # 8 Aktuator-Stellungen in rad
   python predict_gesture.py --csv data/aufnahme.csv                             # alle Zeilen, mit Label: Genauigkeit
-  python predict_gesture.py --model output/landmarks/gesture.tflite --csv data/aufnahme.csv
+  python predict_gesture.py --model output/actuators/gesture.tflite --csv data/aufnahme.csv
+  python predict_gesture.py --model output/actuators/gesture.tflite 1.57 0 1.57 0 1.57 0 1.57 0   # 8 Werte in rad
 """
 
 import argparse
@@ -20,7 +20,7 @@ import numpy as np
 from gesture_common import INPUT_TYPES, hand_features, input_type_for_size, load_csv, read_labels
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_MODEL = HERE / "output" / "actuators" / "gesture.tflite"
+DEFAULT_MODEL = HERE / "output" / "landmarks" / "gesture.tflite"  # Standard seit SCRUM-43 (Aktuatoren: output/actuators)
 
 
 def load_interpreter(model_path: Path):

@@ -15,6 +15,13 @@ Modell: kleines vollverbundenes Netz (MLP), die Normalisierung der Eingabe ist d
 Export als float32-TFLite: laeuft unveraendert in der Browser-Simulation (LiteRT.js), auf dem PC und auf dem
 Raspberry Pi (LiteRT/TensorFlow Lite).
 
+Aufteilung in Training und Test (--split):
+  series  ganze Aufnahmeserien zum Testen zurueckgelegt, feste Rundenzahl (Standard). Ehrlicher Wert fuer neue
+          Aufnahmen, weil die Bilder einer Serie fast gleich sind.
+  random  geschichtete zufaellige 80:20-Aufteilung mit Early Stopping und bis zu 500 Runden (urspruengliches
+          Verfahren). Damit sind die mitgelieferten Modelle trainiert (output/actuators vom Team, output/landmarks
+          mit gleichem Verfahren und Seed), die Validierung faellt dabei zu optimistisch aus.
+
 Trainingsdaten: CSV-Dateien aus der Browser-Simulation ("Trainingsdaten aufnehmen"). Benoetigt: Spalte 'label' und
 die Welt-Landmarken wx0..wz20 (fuer --input actuators reichen auch die 8 Aktuator-Spalten). Getestet wird mit ganzen
 Aufnahmeserien, die nicht im Training waren (siehe gesture_training.series_split).
@@ -38,8 +45,9 @@ from pathlib import Path
 import numpy as np
 
 from gesture_common import INPUT_TYPES, load_recordings
-from gesture_training import (DEFAULT_EPOCHS, DEFAULT_HIDDEN, MIN_PER_CLASS, confusion_text, convert_tflite, metrics,
-                              predict, run_tflite, series_split, train)
+from gesture_training import (DEFAULT_EPOCHS, DEFAULT_HIDDEN, MIN_PER_CLASS, RANDOM_SPLIT_EPOCHS,
+                              RANDOM_SPLIT_PATIENCE, confusion_text, convert_tflite, metrics, predict, run_tflite,
+                              series_split, stratified_split, train)
 
 
 def main():
@@ -48,7 +56,10 @@ def main():
     p.add_argument("--input", choices=list(INPUT_TYPES), default="actuators", help="Eingabe-Variante")
     p.add_argument("--out", type=Path, help="Ausgabeordner (Standard: output/<Variante>)")
     p.add_argument("--hidden", type=int, nargs="+", default=DEFAULT_HIDDEN, help="Neuronen je verdeckter Schicht")
-    p.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
+    p.add_argument("--split", choices=["series", "random"], default="series",
+                   help="Aufteilung in Training und Test (siehe oben)")
+    p.add_argument("--epochs", type=int, help=f"Trainingsrunden (Standard: series {DEFAULT_EPOCHS}, "
+                   f"random hoechstens {RANDOM_SPLIT_EPOCHS} mit Early Stopping)")
     p.add_argument("--test-share", type=float, default=0.2, help="Anteil der Datensaetze nur zum Testen")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -72,15 +83,25 @@ def main():
         sys.exit(f"Fehler: Zu wenige Datensaetze (< {MIN_PER_CLASS}) fuer: {', '.join(too_few)}")
     y = np.array([classes.index(n) for n in rec.labels], dtype=np.int64)
 
-    train_idx, test_idx, fallback = series_split(y, np.array(rec.series), args.test_share,
-                                                 np.random.default_rng(args.seed))
+    rng = np.random.default_rng(args.seed)
+    if args.split == "series":
+        train_idx, test_idx, fallback = series_split(y, np.array(rec.series), args.test_share, rng)
+        split_text = "ganze Aufnahmeserien"
+        epochs = args.epochs or DEFAULT_EPOCHS
+    else:
+        train_idx, test_idx = stratified_split(y, args.test_share, rng)
+        fallback = 0
+        split_text = "zufaellig, nach Gesten geschichtet"
+        epochs = args.epochs or RANDOM_SPLIT_EPOCHS
     x_tr, y_tr, x_te, y_te = x[train_idx], y[train_idx], x[test_idx], y[test_idx]
-    print(f"   {len(x_tr)} zum Trainieren, {len(x_te)} zum Testen (ganze Aufnahmeserien)")
+    print(f"   {len(x_tr)} zum Trainieren, {len(x_te)} zum Testen ({split_text})")
     if fallback:
         print(f"   Hinweis: {fallback} Geste(n) mit nur einer Serie, dort zufaellig nach Datensaetzen aufgeteilt")
 
-    print(f"\n2) Trainiere ({INPUT_TYPES[args.input]['title']}, {args.epochs} Runden)")
-    model = train(args.input, x_tr, y_tr, len(classes), args.seed, args.hidden, args.epochs)
+    early = args.split == "random"
+    print(f"\n2) Trainiere ({INPUT_TYPES[args.input]['title']}, {'hoechstens ' if early else ''}{epochs} Runden)")
+    model = train(args.input, x_tr, y_tr, len(classes), args.seed, args.hidden, epochs,
+                  validation=(x_te, y_te) if early else None, patience=RANDOM_SPLIT_PATIENCE if early else None)
     print(f"   {len(names)} -> {' -> '.join(map(str, args.hidden))} -> {len(classes)}, "
           f"{model.count_params():,} Parameter")
     keras_scores = predict(model, x_te)
@@ -112,7 +133,8 @@ def main():
         f"Eingabe ({args.input}): {input_text}",
         f"Daten: {len(x)} Datensaetze ({', '.join(f'{c} {counts[c]}' for c in classes)}) aus "
         f"{', '.join(Path(p).name for p in paths)}",
-        f"Aufteilung: {len(x_tr)} Training / {len(x_te)} Test (ganze Aufnahmeserien, seed {args.seed})",
+        f"Aufteilung: {len(x_tr)} Training / {len(x_te)} Test ({split_text}, seed {args.seed}"
+        + (f", Early Stopping, Geduld {RANDOM_SPLIT_PATIENCE}" if early else f", {epochs} Runden") + ")",
         f"Testgenauigkeit Keras-Modell: {m['acc']:.1%}",
         f"Testgenauigkeit TFLite-Modell: {tflite_acc:.1%}",
     ]

@@ -215,8 +215,9 @@ accordingly. Both are calculated directly from the MediaPipe world landmarks, wi
 the simulated hand. This is the same path used on the Raspberry Pi.
 
 1. Every model in a subfolder of `model/gesture/output/` (for example, `actuators/` and
-   `landmarks/`) appears in the selector automatically. To use another model, choose **Datei
-   öffnen…** (Open file…) and select both `gesture.tflite` and `labels.txt`.
+   `landmarks/`) appears in the selector automatically; the landmark model is selected by default.
+   To use another model, choose **Datei öffnen…** (Open file…) and select both `gesture.tflite` and
+   `labels.txt`.
 2. Enable the camera and click **Modell starten** (Start model).
 3. Show a gesture to the camera. The UI shows a result such as `Erkannt: Schere (97 %)`
    (Recognized: scissors), followed by the probability of each gesture.

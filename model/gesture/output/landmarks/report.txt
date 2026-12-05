@@ -1,0 +1,18 @@
+Gesten (4): Output[0]=nothing, Output[1]=paper, Output[2]=rock, Output[3]=scissors
+Eingabe (landmarks): float32 [1, 63]: 21 Landmarken normiert (hand_mapping.landmarks_to_features), x0, y0, z0 ... z20
+Daten: 2443 Datensaetze (nothing 442, paper 615, rock 621, scissors 765) aus gesten_2026-11-28_17-08-06.csv, gesten_2026-12-05_11-47-57.csv, gesten_2026-12-05_11-57-28.csv
+Aufteilung: 1955 Training / 488 Test (zufaellig, nach Gesten geschichtet, seed 42, Early Stopping, Geduld 60)
+Testgenauigkeit Keras-Modell: 98.0%
+Testgenauigkeit TFLite-Modell: 98.0%
+Fehlalarme (nothing als Geste erkannt): 10.2%, verpasste Gesten: 0.2%
+Modellgroesse: 13,616 Bytes
+Operatoren: FULLY_CONNECTED, MUL, SOFTMAX, SUB
+
+Verwechslungsmatrix (Zeile = tatsaechlich, Spalte = erkannt):
+          nothing    paper     rock scissors
+nothing        79        2        3        4
+paper           0      123        0        0
+rock            0        0      124        0
+scissors        1        0        0      152
+
+Checks: alle OK

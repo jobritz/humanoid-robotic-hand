@@ -1,0 +1,16 @@
+Gesten (4): Output[0]=nothing, Output[1]=paper, Output[2]=rock, Output[3]=scissors
+Input: float32 [1, 8] in rad: index_flex, index_abd, middle_flex, middle_abd, ring_flex, ring_abd, thumb_flex, thumb_abd
+Daten: 2443 Datensaetze (nothing 442, paper 615, rock 621, scissors 765), 1955 Training / 488 Test
+Testgenauigkeit Keras-Modell: 96.7%
+Testgenauigkeit TFLite-Modell: 96.7%
+Modellgroesse: 6,180 Bytes
+Operatoren: FULLY_CONNECTED, MUL, SOFTMAX, SUB
+
+Verwechslungsmatrix (Zeile = tatsaechlich, Spalte = erkannt):
+          nothing    paper     rock scissors
+nothing        80        1        3        4
+paper           1      121        1        0
+rock            1        0      123        0
+scissors        5        0        0      148
+
+Checks: alle OK
