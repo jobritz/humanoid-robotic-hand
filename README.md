@@ -14,7 +14,7 @@ A research and prototyping project for a humanoid robotic hand. It brings togeth
 
 - **Simulates the hand in a browser:** MuJoCo runs the physics and three.js renders the model. The included Amazing Hand model can be controlled with sliders or webcam-tracked hand movements.
 - **Tracks hands locally:** MediaPipe detects hand landmarks in the browser; camera frames are processed locally and are not sent to a server.
-- **Recognizes gestures:** A LiteRT model classifies hand actuator values. Training data can be recorded in the browser simulation.
+- **Recognizes gestures:** A LiteRT model classifies the hand from either its actuator values or its normalized landmarks; both variants can be compared. Training data can be recorded in the browser simulation.
 - **Connects a Raspberry Pi:** The Pi can track a hand and send landmarks and gesture predictions to the browser simulation over WebSocket.
 
 ## Setup instructions

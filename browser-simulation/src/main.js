@@ -1,5 +1,6 @@
 // Einstiegspunkt der Web-Oberfläche: Modell laden, Simulation laufen lassen, Gelenke/Aktuatoren steuern,
-// Hand per Webcam erkennen, in Aktuator-Stellungen umrechnen und daraus mit dem Gesten-Modell die Geste erkennen.
+// Hand per Webcam erkennen, in Aktuator-Stellungen umrechnen und daraus mit dem Gesten-Modell die Geste erkennen
+// (Eingabe wahlweise Aktuatoren oder normierte Landmarken, beide live vergleichbar).
 import { Renderer } from './renderer.js';
 import {
   getMujoco,
@@ -14,9 +15,9 @@ import { Camera, FRAME_SIZES, PIXEL_FORMATS, getFrameSize, frameBufferSize } fro
 import {
   GestureModel,
   GESTURE_INPUTS,
-  BUNDLED_GESTURE_MODEL,
-  BUNDLED_GESTURE_LABELS,
-  BUNDLED_GESTURE_IS_PLACEHOLDER,
+  GESTURE_INPUT_TYPES,
+  BUNDLED_GESTURE_MODELS,
+  gestureInputs,
   parseLabels,
 } from './gestureModel.js';
 import { landmarksToActuators, Smoother } from './handMapping.js';
@@ -64,6 +65,11 @@ const ui = {
   gestureOutputs: $('gesture-outputs'),
   gestureStatus: $('gesture-status'),
   gestureWin: $('gesture-win'),
+  compareExpected: $('compare-expected'),
+  compareToggle: $('compare-toggle'),
+  compareReset: $('compare-reset'),
+  compareResult: $('compare-result'),
+  compareInfo: $('compare-info'),
   piFollow: $('pi-follow'),
   piInfo: $('pi-info'),
   piDetected: $('pi-detected'),
@@ -74,6 +80,7 @@ const ui = {
   recClear: $('rec-clear'),
   recDownload: $('rec-download'),
   recCounts: $('rec-counts'),
+  recPerson: $('rec-person'),
   recInfo: $('rec-info'),
 };
 
@@ -379,6 +386,7 @@ function trackHand(frame) {
     setControls(Object.fromEntries(GESTURE_INPUTS.map((name, i) => [name, values[i]])));
   }
   drawHand(ui.cameraOverlay, hand);
+  runCompare();
   const rate = `${camera.fps.toFixed(0)} FPS (${tracker.delegate})`;
   setCameraInfo(
     hand
@@ -607,21 +615,19 @@ const COUNTER_POSES = {
 };
 
 // ---------------------------------------------------------------------------
-// Gesten-Modell mit Aktuator-Stellungen als Eingabe (siehe gestureModel.js)
+// Gesten-Modell, Eingabe Aktuatoren oder normierte Landmarken (siehe gestureModel.js)
 // ---------------------------------------------------------------------------
 
 const GESTURE_NAMES = { rock: 'Stein', paper: 'Papier', scissors: 'Schere', nothing: 'Keine Geste' };
 
 const gestureState = {
-  /** Auswahl im Panel: mitgeliefertes Modell (falls trainiert und eingecheckt) und geöffnete Dateien. */
-  sources: BUNDLED_GESTURE_MODEL
-    ? [{
-        label: `model/gesture/output/gesture.tflite${BUNDLED_GESTURE_IS_PLACEHOLDER ? ' – Platzhalter (künstliche Daten)' : ''}`,
-        source: BUNDLED_GESTURE_MODEL,
-        name: BUNDLED_GESTURE_IS_PLACEHOLDER ? 'gesture.tflite (Platzhalter)' : 'gesture.tflite',
-        labels: BUNDLED_GESTURE_LABELS,
-      }]
-    : [],
+  /** Auswahl im Panel: mitgelieferte Modelle (model/gesture/output/<ordner>/) und geöffnete Dateien. */
+  sources: BUNDLED_GESTURE_MODELS.map((b) => ({
+    label: `output/${b.folder}/gesture.tflite${b.placeholder ? ' – Platzhalter (künstliche Daten)' : ''}`,
+    source: b.url,
+    name: `${b.folder}/gesture.tflite${b.placeholder ? ' (Platzhalter)' : ''}`,
+    labels: b.labels,
+  })),
   model: null, // geladenes GestureModel
   labels: [],
   enabled: false,
@@ -686,7 +692,8 @@ function showGestureModel() {
   const { name, size, outputs, operators } = gestureState.model;
   const count = outputs.reduce((n, o) => n + o.shape.reduce((a, b) => a * b, 1), 0);
   const missing = gestureState.labels.length ? '' : ' · ohne labels.txt';
-  setGestureInfo(`${name}, ${BYTES.format(size)} Byte · Eingabe 8 Aktuatoren · ${count} Gesten · Operatoren: ${operators.join(', ')}${missing}`);
+  const input = GESTURE_INPUT_TYPES[gestureState.model.inputType].description;
+  setGestureInfo(`${name}, ${BYTES.format(size)} Byte · Eingabe ${input} · ${count} Gesten · Operatoren: ${operators.join(', ')}${missing}`);
   gestureState.bars = Array.from({ length: count }, (_, i) => {
     const wrap = document.createElement('div');
     wrap.className = 'control';
@@ -700,13 +707,13 @@ function showGestureModel() {
 
 /**
  * Wertet die echte Hand aus, sofern das Modell läuft und gerade frei ist (aufgerufen je Bild der Simulation).
- * Eingabe sind die aus der Kamera berechneten Aktuator-Stellungen, direkt und ohne Umweg über die simulierte Hand –
- * wie später auf dem Raspberry Pi.
+ * Eingabe sind – je nach Modell – die aus der Kamera berechneten Aktuator-Stellungen oder die normierten Landmarken,
+ * direkt und ohne Umweg über die simulierte Hand, wie auf dem Raspberry Pi.
  */
 function runGestureModel() {
   const { model } = gestureState;
   if (!gestureState.enabled || !model || gestureState.running || !state.model) return;
-  const inputs = state.handActuators;
+  const inputs = state.hand && gestureInputs(model.inputType, state.hand);
   if (!inputs) {
     ui.gestureDetected.textContent = '';
     ui.gestureStatus.textContent = camera.running
@@ -765,6 +772,126 @@ function fillGestureModelSelect(selected = 0) {
 fillGestureModelSelect();
 
 // ---------------------------------------------------------------------------
+// Modellvergleich (live): alle mitgelieferten Modelle werten dieselbe Hand aus (SCRUM-43)
+// ---------------------------------------------------------------------------
+
+const compare = {
+  enabled: false,
+  entries: [], // { title, model, labels, stats }
+  running: null, // laufende Auswertung (Promise); Kamerabilder in der Zwischenzeit werden ausgelassen
+  expected: '', // gezeigte Geste laut Auswahl ('' = keine Angabe)
+};
+
+const newCompareStats = () => ({ frames: 0, hits: 0, scoreSum: 0, msSum: 0, switches: 0, label: null, score: 0 });
+
+async function toggleCompare() {
+  if (compare.enabled) return setCompareEnabled(false);
+  if (!compare.entries.length) {
+    if (!BUNDLED_GESTURE_MODELS.length) throw new Error('Keine mitgelieferten Modelle – erst trainieren (model/gesture).');
+    setCompareInfo('Lade die Modelle…');
+    ui.compareToggle.disabled = true;
+    try {
+      compare.entries = await Promise.all(
+        BUNDLED_GESTURE_MODELS.map(async (b) => {
+          const model = await GestureModel.load(b.url, { name: b.folder });
+          const title = `${GESTURE_INPUT_TYPES[model.inputType].name} (output/${b.folder})${b.placeholder ? ' – Platzhalter' : ''}`;
+          return { title, model, labels: b.labels, stats: newCompareStats() };
+        }),
+      );
+    } finally {
+      ui.compareToggle.disabled = false;
+    }
+  }
+  setCompareEnabled(true);
+}
+
+function setCompareEnabled(enabled) {
+  compare.enabled = enabled;
+  ui.compareToggle.textContent = enabled ? 'Vergleich stoppen' : 'Vergleich starten';
+  ui.compareResult.hidden = !enabled;
+  if (enabled) showCompare();
+  setCompareInfo(enabled && !camera.running ? 'Wartet auf die Kamera – oben bei „Kamera & Hand-Tracking“ aktivieren.' : '');
+}
+
+function resetCompare() {
+  compare.entries.forEach((e) => { e.stats = newCompareStats(); });
+  showCompare();
+}
+
+function setCompareInfo(text, isError = false) {
+  ui.compareInfo.textContent = text;
+  ui.compareInfo.classList.toggle('error', isError);
+}
+
+/** Je Kamerabild mit Hand: alle Modelle werten dieselbe Hand aus, die Statistik zählt jedes Bild einmal. */
+function runCompare() {
+  if (!compare.enabled || compare.running) return;
+  const hand = state.hand;
+  if (!hand) return setCompareInfo(camera.running ? 'Keine Hand im Bild.' : '');
+  setCompareInfo('');
+  compare.running = Promise.all(compare.entries.map((e) => e.model.runHand(hand)))
+    .then((results) => {
+      if (!compare.enabled) return;
+      results.forEach(({ values, inferenceMs }, i) => {
+        const entry = compare.entries[i];
+        const best = values.reduce((b, v, k) => (v > values[b] ? k : b), 0);
+        const label = entry.labels[best] ?? `Output[${best}]`;
+        const s = entry.stats;
+        if (s.label !== null && s.label !== label) s.switches++;
+        s.frames++;
+        s.hits += label === compare.expected ? 1 : 0;
+        s.scoreSum += values[best];
+        s.msSum += inferenceMs;
+        s.label = label;
+        s.score = values[best];
+      });
+      showCompare(false);
+    })
+    .catch((err) => {
+      console.error(err);
+      setCompareEnabled(false);
+      setCompareInfo(`Vergleich fehlgeschlagen: ${err?.message ?? err}`, true);
+    })
+    .finally(() => {
+      compare.running = null;
+    });
+}
+
+let compareShown = 0;
+/** Anzeige höchstens alle 150 ms neu aufbauen (die Statistik zählt trotzdem jedes Bild). */
+function showCompare(force = true) {
+  const now = performance.now();
+  if (!force && now - compareShown < 150) return;
+  compareShown = now;
+  const pct = (v) => `${Math.round(v * 100)} %`;
+  ui.compareResult.replaceChildren(
+    ...compare.entries.map(({ title, stats: s }) => {
+      const block = document.createElement('div');
+      block.className = 'compare-entry';
+      block.innerHTML = '<div class="compare-head"><span></span><strong></strong></div><div class="info"></div>';
+      block.querySelector('span').textContent = title;
+      block.querySelector('strong').textContent = s.label ? `${GESTURE_NAMES[s.label] ?? s.label} ${pct(s.score)}` : '–';
+      const parts = s.frames
+        ? [
+            compare.expected ? `Treffer ${pct(s.hits / s.frames)}` : null,
+            `Ø Sicherheit ${pct(s.scoreSum / s.frames)}`,
+            `${s.switches} Wechsel`,
+            `${s.frames} Bilder`,
+            `${(s.msSum / s.frames).toFixed(2)} ms`,
+          ]
+        : ['noch keine Bilder ausgewertet'];
+      block.querySelector('.info').textContent = parts.filter(Boolean).join(' · ');
+      return block;
+    }),
+  );
+}
+
+ui.compareExpected.replaceChildren(
+  new Option('– keine Angabe –', ''),
+  ...Object.entries(GESTURE_NAMES).map(([label, name]) => new Option(name, label)),
+);
+
+// ---------------------------------------------------------------------------
 // Trainingsdaten für das Gesten-Modell aufnehmen (siehe recording.js)
 // ---------------------------------------------------------------------------
 
@@ -774,6 +901,7 @@ const REC_GESTURES = ['rock', 'scissors', 'paper', 'nothing'];
 const SERIES = { count: 50, intervalMs: 200, countdownMs: 3000 };
 
 const trainingData = new TrainingData(GESTURE_INPUTS);
+trainingData.person = ui.recPerson.value.trim(); // falls der Browser das Feld nach dem Neuladen wiederherstellt
 const rec = {
   label: null, // gewählte Geste (Label in der CSV, wie labels.txt des Modells)
   series: null, // laufende Serie { startAt, saved, lastAt } oder null
@@ -955,6 +1083,19 @@ ui.gestureWin.addEventListener('click', async () => {
   }
 });
 
+ui.compareToggle.addEventListener('click', () =>
+  toggleCompare().catch((err) => {
+    console.error(err);
+    setCompareInfo(err.message, true);
+  }),
+);
+ui.compareReset.addEventListener('click', resetCompare);
+ui.compareExpected.addEventListener('change', () => {
+  compare.expected = ui.compareExpected.value;
+  resetCompare();
+});
+
+ui.recPerson.addEventListener('input', () => { trainingData.person = ui.recPerson.value.trim(); });
 ui.recSave.addEventListener('click', saveRecSample);
 ui.recSeries.addEventListener('click', toggleSeries);
 ui.recUndo.addEventListener('click', undoRecSample);
@@ -1089,14 +1230,14 @@ window.sim = {
   },
   /** Setzt Aktuator-Sollwerte nach Name (wirksam im Physik-Modus). */
   setControls,
-  /** Gesten-Modell mit den 8 Aktuator-Stellungen als Eingabe (siehe gestureModel.js). */
+  /** Gesten-Modell, Eingabe Aktuatoren oder normierte Landmarken (siehe gestureModel.js). */
   gestureModel: {
-    /** Reihenfolge der Eingabe. */
+    /** Reihenfolge der Eingabe bei Modellen mit Aktuatoren als Eingabe. */
     inputs: GESTURE_INPUTS,
-    /** Geladenes Modell { name, size, labels, operators } oder null. */
+    /** Geladenes Modell { name, size, inputType, labels, operators } oder null. */
     get info() {
       const m = gestureState.model;
-      return m && { name: m.name, size: m.size, labels: [...gestureState.labels], operators: m.operators };
+      return m && { name: m.name, size: m.size, inputType: m.inputType, labels: [...gestureState.labels], operators: m.operators };
     },
     /** Letztes Ergebnis { inputs, values, label, score, inferenceMs } oder null. */
     get result() { return gestureState.result; },
@@ -1106,14 +1247,22 @@ window.sim = {
       setGestureEnabled(true);
       return this.info;
     },
-    /** Wertet eigene Werte aus (8 Zahlen in rad); ohne Argument die zuletzt von der Kamera erkannte Hand. */
-    async run(values = state.handActuators) {
+    /**
+     * Wertet eigene Werte aus (8 Aktuator-Stellungen in rad bzw. 63 normierte Landmarken, je nach Modell);
+     * ohne Argument die zuletzt von der Kamera erkannte Hand.
+     */
+    async run(values) {
       if (!gestureState.model) throw new Error('Kein Gesten-Modell geladen.');
+      values ??= state.hand && gestureInputs(gestureState.model.inputType, state.hand);
       if (!values) throw new Error('Keine Werte übergeben und keine Hand von der Kamera erkannt.');
       const { values: scores } = await gestureState.model.run(values);
       const best = scores.reduce((b, v, i) => (v > scores[b] ? i : b), 0);
       return { values: scores, label: gestureState.labels[best] ?? `Output[${best}]`, score: scores[best] };
     },
+  },
+  /** Modellvergleich (live): je mitgeliefertem Modell { title, inputType, stats } mit der Statistik seit dem Start. */
+  get compare() {
+    return compare.entries.map(({ title, model, stats }) => ({ title, inputType: model.inputType, stats: { ...stats } }));
   },
   /** Aufgenommene Trainingsdaten für das Gesten-Modell (siehe recording.js). */
   recording: {

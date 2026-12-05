@@ -8,6 +8,8 @@
 //
 // Spalten wie in „Testdaten Roboterhand.csv“: timestamp, label, handedness, score, x0…z20, wx0…wz20, 8 Aktuatoren.
 // Dort stehen in den Aktuator-Spalten allerdings die vorgegebenen Zielposen, hier die aus der Kamera berechneten Werte.
+// Dahinter die Spalte person (wer die Hand zeigt, optional): damit kann model/gesture/compare_inputs.py testen, wie gut
+// ein Modell die Hand einer Person erkennt, die nicht im Training war.
 
 const coordinateColumns = (prefix) =>
   Array.from({ length: 21 }, (_, i) => ['x', 'y', 'z'].map((axis) => `${prefix}${axis}${i}`)).flat();
@@ -27,6 +29,7 @@ export class TrainingData {
     this.actuators = actuators;
     this.samples = [];
     this.changed = false; // seit dem letzten Herunterladen verändert?
+    this.person = ''; // wird bei jedem neuen Datensatz mitgespeichert (Feld „Person“)
   }
 
   get length() {
@@ -53,6 +56,7 @@ export class TrainingData {
       landmarks: hand.landmarks.map(point),
       world: hand.worldLandmarks.map(point),
       actuators: [...actuators],
+      person: this.person,
     };
     this.samples.push(sample);
     this.changed = true;
@@ -80,7 +84,7 @@ export class TrainingData {
 
   /** Alle Datensätze als CSV-Text (Kopfzeile + eine Zeile je Datensatz). */
   toCsv() {
-    const header = ['timestamp', 'label', 'handedness', 'score', ...LANDMARK_COLUMNS, ...WORLD_COLUMNS, ...this.actuators];
+    const header = ['timestamp', 'label', 'handedness', 'score', ...LANDMARK_COLUMNS, ...WORLD_COLUMNS, ...this.actuators, 'person'];
     const rows = this.samples.map((s) =>
       [
         s.time.toISOString(),
@@ -90,6 +94,7 @@ export class TrainingData {
         ...s.landmarks.flat().map((v) => number(v, 6)),
         ...s.world.flat().map((v) => number(v, 6)),
         ...s.actuators.map((v) => number(v, 6)),
+        text(s.person ?? ''),
       ].join(','),
     );
     return `${[header.join(','), ...rows].join('\n')}\n`;

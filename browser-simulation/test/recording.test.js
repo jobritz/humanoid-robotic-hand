@@ -32,13 +32,14 @@ test('Aktuator-Spalten heißen wie im Trainingsskript und in derselben Reihenfol
   assert.deepEqual(GESTURE_INPUTS, ACTUATORS);
 });
 
-test('Kopfzeile wie bei der bisherigen Aufnahme (timestamp, label, handedness, score, x0…z20, wx0…wz20, Aktuatoren)', () => {
+test('Kopfzeile wie bei der bisherigen Aufnahme (timestamp, label, handedness, score, x0…z20, wx0…wz20, Aktuatoren, person)', () => {
   const [header] = new TrainingData(GESTURE_INPUTS).toCsv().split('\n');
   const columns = header.split(',');
   assert.deepEqual(columns.slice(0, 4), ['timestamp', 'label', 'handedness', 'score']);
   assert.deepEqual(columns.slice(4, 67), LANDMARK_COLUMNS);
   assert.deepEqual(columns.slice(67, 130), WORLD_COLUMNS);
-  assert.deepEqual(columns.slice(130), ACTUATORS);
+  assert.deepEqual(columns.slice(130, 138), ACTUATORS);
+  assert.deepEqual(columns.slice(138), ['person']);
   assert.equal(LANDMARK_COLUMNS[0] + LANDMARK_COLUMNS.at(-1) + WORLD_COLUMNS[0] + WORLD_COLUMNS.at(-1), 'x0z20wx0wz20');
 });
 
@@ -90,4 +91,15 @@ test('ungültige Datensätze werden abgelehnt, Sonderzeichen im Label korrekt ma
   assert.throws(() => data.add('rock', hand, values.slice(0, 7)), /8 Aktuator-Stellungen/);
   data.add('daumen "hoch", links', hand, values);
   assert.match(data.toCsv(), /,"daumen ""hoch"", links",/);
+});
+
+test('Person wird je Datensatz mitgespeichert (für den Test mit einer Person, die nicht im Training war)', () => {
+  const data = new TrainingData(GESTURE_INPUTS);
+  const [{ landmarks }] = cases;
+  data.add('rock', handOf(landmarks), landmarksToActuators(landmarks));
+  data.person = 'Anna, B.';
+  data.add('paper', handOf(landmarks), landmarksToActuators(landmarks));
+  const lines = data.toCsv().trimEnd().split('\n');
+  assert.ok(lines[1].endsWith(','), 'ohne Angabe leer');
+  assert.ok(lines[2].endsWith(',"Anna, B."'), 'mit Komma maskiert');
 });

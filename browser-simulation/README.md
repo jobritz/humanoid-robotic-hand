@@ -8,7 +8,7 @@ renders the 3D scene.
 The webcam can track a hand with the [MediaPipe Hand
 Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker), map it
 to actuator positions, and pass those values to a gesture model. See [Camera and hand
-tracking](#camera-and-hand-tracking) and [Gesture model (actuators)](#gesture-model-actuators).
+tracking](#camera-and-hand-tracking) and [Gesture model](#gesture-model).
 Training data for the gesture model can also be recorded in the app; see [Record training
 data](#record-training-data).
 
@@ -182,7 +182,7 @@ Raspberry Pi ──ws://<computer>:5173/pi──▶ Dev server (relay) ──ws:
   does for the webcam. The calculation uses only differences, so the values are the same with or
   without subtracting the wrist.
 - `hand` is `null` when the Pi does not detect a hand. `gesture` is `null` when there is no gesture
-  model or no hand. Labels are from `model/gesture/output/labels.txt` (`rock`, `paper`, `scissors`,
+  model or no hand. Labels are from the model's `labels.txt` (`rock`, `paper`, `scissors`,
   `nothing`).
 - The page rejects an entire invalid message (wrong point count, `null`/`NaN` coordinates, or
   invalid JSON) so the hand is never left partially updated.
@@ -199,31 +199,53 @@ example, power or Wi-Fi loss); the Pi and simulation reconnect automatically.
 **From the console:** `window.sim.pi` exposes `connected`, `hand`, `actuators`, `gesture`, and
 `active`.
 
-## Gesture model (actuators)
+## Gesture model
 
 The model recognizes the gesture (rock, scissors, paper, or no gesture) made by the **real hand in
-front of the camera**, using its eight actuator positions. It is trained with
-[`model/gesture`](../model/gesture/README.md).
+front of the camera**. It is trained with [`model/gesture`](../model/gesture/README.md) and comes in
+two input variants, which are compared in SCRUM-43:
 
-1. The model in `model/gesture/output/` appears in the selector automatically. To use another
-   model, choose **Datei öffnen…** (Open file…) and select both `gesture.tflite` and `labels.txt`.
+| Variant | Model input | Calculated by |
+| --- | --- | --- |
+| Actuators | 8 actuator positions in radians | `landmarksToActuators()` in [`src/handMapping.js`](src/handMapping.js) |
+| Landmarks | 21 landmarks normalized to the hand (63 values) | `landmarksToFeatures()` in [`src/handMapping.js`](src/handMapping.js) |
+
+The page detects the variant from the model's input size (8 or 63) and prepares the input
+accordingly. Both are calculated directly from the MediaPipe world landmarks, without going through
+the simulated hand. This is the same path used on the Raspberry Pi.
+
+1. Every model in a subfolder of `model/gesture/output/` (for example, `actuators/` and
+   `landmarks/`) appears in the selector automatically. To use another model, choose **Datei
+   öffnen…** (Open file…) and select both `gesture.tflite` and `labels.txt`.
 2. Enable the camera and click **Modell starten** (Start model).
-3. Show a gesture to the camera. The model receives actuator positions calculated directly from the
-   landmarks, without going through the simulated hand. This is the same path used on the Raspberry
-   Pi.
-4. The UI shows a result such as `Erkannt: Schere (97 %)` (Recognized: scissors), followed by the
-   probability of each gesture.
-5. **Schere, Stein, Papier gewinnen** (Win rock-paper-scissors): the simulated hand shows the
+3. Show a gesture to the camera. The UI shows a result such as `Erkannt: Schere (97 %)`
+   (Recognized: scissors), followed by the probability of each gesture.
+4. **Schere, Stein, Papier gewinnen** (Win rock-paper-scissors): the simulated hand shows the
    gesture that beats the recognized gesture—paper beats rock, scissors beat paper, and rock beats
    scissors. It remains still for “no gesture.” This works in physics mode. While win mode is
    active, the simulated hand does not follow the real hand.
 
-Tested in the browser with the official MediaPipe test images: fist → rock (97%), victory sign →
-scissors (95%), flat hand → paper (75%).
+### Live model comparison
 
-The model input is `float32 [1, 8]` in radians, in this order: `index_flex, index_abd, middle_flex,
-middle_abd, ring_flex, ring_abd, thumb_flex, thumb_abd`. Models with a different input (for example,
-image models) are rejected with an error.
+**Modellvergleich (live)** runs all bundled models on the same camera frames at the same time, so
+you can compare the actuator and landmark variants in front of the camera:
+
+1. Enable the camera and click **Vergleich starten** (Start comparison).
+2. Choose the gesture you are about to show under **Gezeigte Geste** (this resets the statistics),
+   then show it for a while. Also try difficult cases: a turned or tilted hand, a hand farther away,
+   or the left hand.
+3. Each model shows its current result and, since the last reset, **Treffer** (share of frames with
+   the chosen gesture), average confidence, **Wechsel** (how often the result changed; fewer is more
+   stable), the number of frames, and the time per evaluation. With **Keine Geste** (no gesture)
+   selected, a high hit rate means few false alarms: show in-between poses, half gestures, or a
+   relaxed hand.
+
+The offline comparison with recorded data is `model/gesture/compare_inputs.py` (see the
+[gesture model guide](../model/gesture/README.md#compare-the-input-variants)).
+
+The model input is `float32 [1, 8]` in radians, in the order `index_flex, index_abd, middle_flex,
+middle_abd, ring_flex, ring_abd, thumb_flex, thumb_abd`, or `float32 [1, 63]` for the landmark
+variant. Models with a different input (for example, image models) are rejected with an error.
 
 **Implementation:** [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) (`@litertjs/core`, the
 successor to TensorFlow Lite for the web) runs on the CPU using WebAssembly and XNNPACK. Vite serves
@@ -235,8 +257,9 @@ the WASM runtime at `/litert/` and copies it to `dist/litert/` during a build (s
 ## Record training data
 
 This records data for the [gesture model](../model/gesture/README.md). Each sample contains the
-eight actuator positions calculated from the camera image—the model's actual input—along with the
-selected gesture and MediaPipe landmarks.
+selected gesture, the MediaPipe landmarks with the handedness, and the eight actuator positions
+calculated from them. That is enough to train both input variants (actuators and landmarks) from the
+same recording.
 
 1. Enable the camera (see [Camera and hand tracking](#camera-and-hand-tracking)).
 2. Select a gesture: rock, scissors, paper, or no gesture. Keys 1–4 work as well, as in
@@ -269,13 +292,18 @@ selected gesture and MediaPipe landmarks.
   (for example, a raised index finger or a partly open hand). The model only knows the examples it
   has seen. In one test, it classified thumbs-up as paper because the “no gesture” data only
   contained a raised index finger.
-- Avoid “no gesture” shapes in which the index, middle, and ring fingers are all bent, such as
-  thumbs-up or a raised little finger. The hand has no little finger, and a different thumb position
-  alone is not enough to tell these shapes apart from rock. Recorded as “no gesture,” they made the
-  model mistake real fists for “no gesture.”
-- Samples from one batch are very similar, and the training script randomly splits samples into
-  training and test sets. The reported accuracy can therefore be too optimistic. For a more honest
-  check, use a separate recording made later: `python predict_gesture.py --csv new_recording.csv`.
+- For the **actuator** variant, avoid “no gesture” shapes in which the index, middle, and ring fingers
+  are all bent, such as thumbs-up or a raised little finger. The hand has no little finger, and a
+  different thumb position alone is not enough to tell these shapes apart from rock. Recorded as “no
+  gesture,” they made the model mistake real fists for “no gesture.” The **landmark** variant still
+  sees the little finger and the thumb in detail, so such shapes are useful “no gesture” examples for
+  it.
+- Samples from one batch are very similar. The training script therefore tests with whole batches
+  that were not used for training. For an even more honest check, use a separate recording made
+  later: `python predict_gesture.py --csv new_recording.csv`.
+- Fill in **Person** (optional) with a name or initials. The comparison script can then train on all
+  but one person and test on the remaining one, which shows how well a model recognizes a hand it has
+  never seen. With two people this is the most important test.
 
 **CSV columns** (same columns as `Testdaten Roboterhand.csv`):
 
@@ -286,10 +314,13 @@ selected gesture and MediaPipe landmarks.
 | `handedness`, `score` | `Left` or `Right` and the confidence of that classification. |
 | `x0` … `z20` | 21 image landmarks (`x` and `y` range from 0 to 1 in the unmirrored image). |
 | `wx0` … `wz20` | 21 world landmarks in meters, used to calculate actuator positions. |
-| `index_flex` … `thumb_abd` | Eight actuator positions in radians, calculated by `handMapping.js`; these are the model inputs. |
+| `index_flex` … `thumb_abd` | Eight actuator positions in radians, calculated by `handMapping.js`. |
+| `person` | Who recorded the sample (field **Person**, optional, may be empty). |
 
-The training script reads only `label` and the eight actuator columns. Landmark columns are retained
-so the actuator values can be recalculated if the mapping changes. The actuator columns in
+The training script calculates the model input from `wx0` … `wz20` and `handedness` (actuator
+positions or normalized landmarks, depending on the variant), so the values always match the current
+mapping. Files without world landmarks can still be used for the actuator variant, which then reads
+the eight actuator columns. The actuator columns in
 `Testdaten Roboterhand.csv` instead contain target poses used to calibrate the mapping, and almost
 all rows have no labels. That file is therefore not suitable for training the gesture model.
 
@@ -313,12 +344,13 @@ window.sim.camera.frame                                    // Latest camera fram
 window.sim.model / window.sim.data / window.sim.mujoco    // Direct access to MuJoCo
 
 // Gesture model (actuators)
-window.sim.gestureModel.inputs             // The order of the eight inputs
-window.sim.gestureModel.info               // Loaded model { name, size, labels, operators } or null
+window.sim.gestureModel.inputs             // The order of the eight actuator inputs
+window.sim.gestureModel.info               // Loaded model { name, size, inputType, labels, operators } or null
 window.sim.gestureModel.result             // Latest result { inputs, values, label, score, inferenceMs } or null
 await window.sim.gestureModel.load(url, labelsText) // Load model (URL, File, Uint8Array) + labels.txt text or array
 await window.sim.gestureModel.run([1.57, 0, 1.57, 0, 1.57, 0, 1.57, 0]) // Classify values -> { values, label, score }
 await window.sim.gestureModel.run()        // Classify the latest hand detected by the camera
+window.sim.compare                         // Live comparison: [{ title, inputType, stats }] per bundled model
 
 // Training data (see "Record training data")
 window.sim.recording.count                 // Number of recorded samples
@@ -346,8 +378,8 @@ browser-simulation/
    ├─ renderer.js      three.js rendering of geoms (primitives and meshes)
    ├─ camera.js        Webcam with configurable resolution, color format, and JPEG quality
    ├─ handTracking.js  MediaPipe Hand Landmarker and preview landmark overlay
-   ├─ handMapping.js   MediaPipe landmarks → eight actuator positions (same as model/gesture/hand_mapping.py)
-   ├─ gestureModel.js  Gesture model using the eight actuator positions (LiteRT.js)
+   ├─ handMapping.js   MediaPipe landmarks → actuator positions or normalized landmarks (same as model/gesture/hand_mapping.py)
+   ├─ gestureModel.js  Gesture model, input actuators or normalized landmarks (LiteRT.js)
    ├─ recording.js     Collects and exports gesture-model training data as CSV
    ├─ tfliteInfo.js    Reads inputs, outputs, quantization, and operators from .tflite files
    └─ style.css
