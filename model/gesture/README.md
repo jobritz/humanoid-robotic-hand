@@ -2,7 +2,9 @@
 
 This small model recognizes a hand gesture from the Amazing Hand's eight actuator values. It does not classify camera images directly. You can train it with labeled data recorded in the browser simulation, then use it in the browser or on a Raspberry Pi.
 
-> **Model status:** The model currently in `output/` is a placeholder trained on synthetic poses, not real hand recordings. It is useful for testing the software pipeline, but is not a reliable real-world gesture recognizer.
+> **Model status:** The model in `output/` was trained on three real hand recordings, `data/gesten_2026-11-28_17-08-06.csv`, `data/gesten_2026-12-05_11-47-57.csv`, and `data/gesten_2026-12-05_11-57-28.csv` (2,443 examples: 765 `scissors`, 621 `rock`, 615 `paper`, and 442 `nothing`). To reproduce it, run `python train_gesture_model.py --data data/gesten_*.csv`. Its validation accuracy is 96.7% (see `output/report.txt`), but the validation examples come from the same recordings, so expect lower accuracy with other hands and conditions. Models trained on only one of the first two recordings reached 82–91% on the other one.
+>
+> The third recording contains only `nothing` examples. 196 of its rows, in which the index, middle, and ring fingers were all bent at least 75°, were removed: the hand has no little finger, so these shapes produce almost the same actuator values as `rock` and made the model confuse real fists with `nothing`.
 
 ## What the model uses
 
