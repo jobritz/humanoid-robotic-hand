@@ -237,3 +237,6 @@ sdkconfig.old
 # Trainingsdaten: Unterordner bleiben erhalten, Dateien werden lokal ignoriert
 /model/data/*/*
 !model/data/*/.gitkeep
+
+# Gesten-Modell: Probe-Trainings (train_gesture_model.py --out test_output)
+/model/gesture/test_output/

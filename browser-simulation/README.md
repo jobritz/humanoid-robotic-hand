@@ -205,9 +205,8 @@ The model recognizes the gesture (rock, scissors, paper, or no gesture) made by 
 front of the camera**, using its eight actuator positions. It is trained with
 [`model/gesture`](../model/gesture/README.md).
 
-1. The model in `model/gesture/output/` appears in the selector automatically. It is currently a
-   placeholder trained on synthetic data. To use another model, choose **Datei öffnen…** (Open
-   file…) and select both `gesture.tflite` and `labels.txt`.
+1. The model in `model/gesture/output/` appears in the selector automatically. To use another
+   model, choose **Datei öffnen…** (Open file…) and select both `gesture.tflite` and `labels.txt`.
 2. Enable the camera and click **Modell starten** (Start model).
 3. Show a gesture to the camera. The model receives actuator positions calculated directly from the
    landmarks, without going through the simulated hand. This is the same path used on the Raspberry
@@ -267,9 +266,13 @@ selected gesture and MediaPipe landmarks.
 - Collect a few hundred samples per gesture from multiple batches: use different people, left and
   right hands, distances, angles, locations, and lighting conditions.
 - For “no gesture,” include many **different** hand shapes that are not one of the three gestures
-  (for example, a raised index finger, thumbs-up, or a partly open hand). The model only knows the
-  examples it has seen. In one test, it classified thumbs-up as paper because the “no gesture” data
-  only contained a raised index finger.
+  (for example, a raised index finger or a partly open hand). The model only knows the examples it
+  has seen. In one test, it classified thumbs-up as paper because the “no gesture” data only
+  contained a raised index finger.
+- Avoid “no gesture” shapes in which the index, middle, and ring fingers are all bent, such as
+  thumbs-up or a raised little finger. The hand has no little finger, and a different thumb position
+  alone is not enough to tell these shapes apart from rock. Recorded as “no gesture,” they made the
+  model mistake real fists for “no gesture.”
 - Samples from one batch are very similar, and the training script randomly splits samples into
   training and test sets. The reported accuracy can therefore be too optimistic. For a more honest
   check, use a separate recording made later: `python predict_gesture.py --csv new_recording.csv`.
