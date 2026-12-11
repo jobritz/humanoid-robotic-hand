@@ -30,7 +30,7 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-`python3-picamera2` provides access to the Raspberry Pi camera through `libcamera`; the virtual environment must use `--system-site-packages` to see it. Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first, then replace `python3` in the virtual-environment command with `python3.12`.
+`python3-picamera2` provides access to the Raspberry Pi camera through `libcamera`. Use the Picamera2 package installed by `apt`, not a `pip install picamera2`: `libcamera` is a native system binding and must be available to the same Python version. Create the virtual environment from the system Python with `--system-site-packages` so it can access those bindings. Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first only if the apt-installed Picamera2/libcamera bindings are also available for that Python version.
 
 The virtual environment is active when your shell prompt shows `(.venv)`. Activate it again whenever you open a new terminal:
 
