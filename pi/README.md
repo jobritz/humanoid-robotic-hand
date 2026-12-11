@@ -6,7 +6,7 @@ Run MediaPipe hand tracking on a Raspberry Pi camera and, optionally, send hand 
 
 - A 64-bit Raspberry Pi OS installation
 - Python 3.11 or 3.12 (the MediaPipe dependency does not support Python 3.13)
-- A Raspberry Pi camera supported by `rpicam` or a USB camera
+- `rpicam-vid` and a supported Raspberry Pi camera, or a USB camera
 - Internet access for the initial setup
 
 ## 1. Install the project
@@ -17,20 +17,27 @@ If you have not cloned the repository yet:
 git clone https://github.com/jobritz/humanoid-robotic-hand.git
 ```
 
-Install the system packages and create a Python virtual environment:
+Install the Raspberry Pi camera tools and `uv`:
 
 ```sh
 sudo apt update
-sudo apt install -y python3-venv python3-pip python3-picamera2
-cd humanoid-robotic-hand/pi
-python3 --version
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+sudo apt install -y rpicam-apps
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-`python3-picamera2` provides access to the Raspberry Pi camera through `libcamera`. Use the Picamera2 package installed by `apt`, not a `pip install picamera2`: `libcamera` is a native system binding and must be available to the same Python version. Create the virtual environment from the system Python with `--system-site-packages` so it can access those bindings. Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first only if the apt-installed Picamera2/libcamera bindings are also available for that Python version.
+If `uv` is not found after installation, open a new terminal and check it with `uv --version`.
+Then install Python 3.12 with uv and create the project environment:
+
+```sh
+cd humanoid-robotic-hand/pi
+uv python install 3.12
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
+python --version
+```
+
+The version check should report Python 3.12.x. uv manages this Python separately, so it does not replace Debian 13's system Python 3.13. The Pi camera is accessed through the `rpicam-vid` command-line tool; no Python Picamera2 or `libcamera` bindings are needed.
 
 The virtual environment is active when your shell prompt shows `(.venv)`. Activate it again whenever you open a new terminal:
 
