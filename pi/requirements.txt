@@ -17,6 +17,3 @@ websockets>=12
 
 # Gestenerkennung mit tflite
 ai-edge-litert
-
-# Picamera
-# picamera2>=0.3.39

@@ -15,11 +15,23 @@ Design for a fluent motion:
 import json
 import socket
 import threading
+from time import perf_counter_ns
 from urllib.parse import urlsplit
 
 DEFAULT_PORT = 5173  # Vite dev server of the simulation
 PI_PATH = "/pi"
 RETRY_SECONDS = (0.25, 0.5, 1.0, 2.0, 5.0)
+
+
+def completed_send_timing(timing, sent_ns):
+    """Return timing data completed when the websocket send call returns."""
+    return {
+        **timing,
+        "queue_to_send_ms": (sent_ns - timing["_queued_ns"]) / 1_000_000,
+        "total_capture_to_send_ms": (
+            sent_ns - timing["capture_started_ns"]
+        ) / 1_000_000,
+    }
 
 
 def simulation_url(value):
@@ -63,9 +75,10 @@ def build_message(hand_data, gesture=None):
 class SimulationLink:
     """Non-blocking sender with automatic reconnect. Use ``close()`` (or ``with``) to stop it."""
 
-    def __init__(self, url, on_event=None):
+    def __init__(self, url, on_event=None, on_sent=None):
         self.url = simulation_url(url)
         self._on_event = on_event or (lambda text: None)
+        self._on_sent = on_sent
         self._pending = None
         self._condition = threading.Condition()
         self._stopped = False
@@ -73,11 +86,17 @@ class SimulationLink:
         self._thread = threading.Thread(target=self._run, name="simulation-link", daemon=True)
         self._thread.start()
 
-    def send(self, hand_data, gesture=None):
+    def send(self, hand_data, gesture=None, timing=None):
         """Queue the newest frame (replaces a frame that has not been sent yet). Returns immediately."""
+        queue_started_ns = perf_counter_ns()
         message = build_message(hand_data, gesture)
         with self._condition:
-            self._pending = message
+            if timing is not None:
+                timing = dict(timing)
+                queued_ns = perf_counter_ns()
+                timing["queue_ms"] = (queued_ns - queue_started_ns) / 1_000_000
+                timing["_queued_ns"] = queued_ns
+            self._pending = (message, timing)
             self._condition.notify()
 
     def close(self):
@@ -144,7 +163,12 @@ class SimulationLink:
                 while not self._stopped:
                     message = self._next_message()
                     if message is not None:
-                        ws.send(message)
+                        text, timing = message
+                        ws.send(text)
+                        if timing is not None and self._on_sent is not None:
+                            self._on_sent(
+                                completed_send_timing(timing, perf_counter_ns())
+                            )
                     self._drain(ws)
             except Exception as error:  # noqa: BLE001 - connection lost: reconnect
                 if not self._stopped:

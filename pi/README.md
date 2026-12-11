@@ -66,7 +66,64 @@ To run without a display window:
 python run_hand_tracking.py --no-display
 ```
 
-## 3. Connect to the browser simulation
+## 3. Measure camera-to-simulation latency
+
+The app writes one row for every frame whose WebSocket send completes. Run all Raspberry Pi camera profiles without a
+display:
+
+```sh
+./run_benchmark_matrix.sh headless
+```
+
+For a VNC comparison, run this from a terminal inside the connected VNC desktop:
+
+```sh
+./run_benchmark_matrix.sh vnc
+```
+
+The VNC run measures both `--no-display` and the OpenCV preview for each profile. Each case warms up for 5 seconds and
+then measures for 60 seconds. Override the duration if needed:
+
+```sh
+RUN_SECONDS=120 WARMUP_SECONDS=10 ./run_benchmark_matrix.sh headless
+```
+
+The matrix uses 640×480, 1280×720, and 1920×1080 at 30 fps, with exposure compensation 0 EV. CSV files are written
+under `~/hand-tracking-benchmarks/`. Each row includes camera-read, hand-detection, gesture-classification, queue,
+desktop-display, socket-send, and total durations, along with the session label and detected gesture.
+Keep a clear hand gesture in view during every case; the runner stops if it records no recognized gesture.
+`total_capture_to_send_ms` starts just before the app reads a frame from the camera stream and ends when `ws.send()`
+returns on the Pi. It does not include sensor exposure before the frame reaches the stream, relay processing, or
+browser rendering. Frames replaced by the sender's newest-frame queue have no row; gaps in `frame_id` indicate
+skipped frames.
+
+Run the `headless` matrix while no VNC client is connected. Run the `vnc` matrix from the connected VNC desktop; the
+script records that label and requires a display for the preview cases. It cannot start or stop a VNC session itself.
+
+The simulation must be running and reachable at `192.168.178.100:5173` by default. Override the host with
+`SIM_HOST=...` when starting the matrix.
+
+## 4. Start hand tracking automatically at boot
+
+The boot service runs headless, uses the default simulation host, and checks out the GitHub repository if it is not
+already present at `~/Git/humanoid-robotic-hand`. It also creates the Python 3.12 uv environment if needed. Install
+and enable the service from the checked-out repository:
+
+```sh
+./install_hand_tracking_service.sh
+```
+
+To start tracking manually without a desktop instead, run `./start_hand_tracking.sh`. It checks out the repository if
+needed, prepares the uv environment, and starts the tracker in the foreground.
+
+The service requires the gesture model at `model/gesture/output/gesture.tflite`. Check its status and logs with:
+
+```sh
+sudo systemctl status humanoid-hand-tracking.service
+sudo journalctl -u humanoid-hand-tracking.service -f
+```
+
+## 5. Connect to the browser simulation
 
 On the computer that will run the browser, start the simulation so it is available on your local network:
 
@@ -78,12 +135,13 @@ npm run dev -- --host 0.0.0.0
 
 Keep the server on a trusted network; it does not require a login. Find the computer's local IP address and open `http://localhost:5173` in its browser.
 
-On the Raspberry Pi, send tracking data to that computer. Replace the example address with the computer's IP:
+On the Raspberry Pi, send tracking data to that computer. Set `SIM_HOST` or pass `--sim` if its IP differs from the
+default `192.168.178.100`:
 
 ```sh
 cd humanoid-robotic-hand/pi
 source .venv/bin/activate
-python run_hand_tracking.py --sim 192.168.1.20
+python run_hand_tracking.py
 ```
 
 The default simulation port is `5173`. To run without a camera window, add `--no-display`.

@@ -1,9 +1,15 @@
 """Tests for simulation_link.py (no camera, MediaPipe or network needed). Run: python -m unittest test_simulation_link"""
 
 import json
+import threading
 import unittest
 
-from simulation_link import build_message, simulation_url
+from simulation_link import (
+    SimulationLink,
+    build_message,
+    completed_send_timing,
+    simulation_url,
+)
 
 
 def hand_data():
@@ -73,6 +79,36 @@ class BuildMessageTest(unittest.TestCase):
             sent = json.loads(build_message(data))["hand"]["relativeLandmarks"]
             for a, b in zip(landmarks_to_actuators(case["landmarks"]), landmarks_to_actuators(sent)):
                 self.assertAlmostEqual(a, b, delta=0.01)  # rad; rounding to 0.01 mm
+
+
+class CompletedSendTimingTest(unittest.TestCase):
+    def test_measures_queue_wait_and_total_latency(self):
+        timing = {
+            "capture_started_ns": 1_000_000_000,
+            "_queued_ns": 1_002_000_000,
+        }
+
+        measured = completed_send_timing(timing, 1_005_000_000)
+
+        self.assertEqual(measured["queue_to_send_ms"], 3.0)
+        self.assertEqual(measured["total_capture_to_send_ms"], 5.0)
+
+    def test_send_attaches_queue_timestamp_to_pending_frame(self):
+        link = object.__new__(SimulationLink)
+        link._condition = threading.Condition()
+        link._pending = None
+
+        link.send(
+            None,
+            timing={
+                "capture_started_ns": 10,
+            },
+        )
+
+        message, timing = link._pending
+        self.assertIn('"gesture":null', message)
+        self.assertGreaterEqual(timing["_queued_ns"], 10)
+        self.assertGreaterEqual(timing["queue_ms"], 0)
 
 
 if __name__ == "__main__":
