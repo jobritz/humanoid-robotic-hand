@@ -122,7 +122,7 @@ def offline_link(thresholds=None):
 class SimulationLinkThresholdsTest(ThresholdsTestCase):
     def reported(self, link):
         link.send(None)
-        return json.loads(link._pending).get("gestureThresholds")
+        return json.loads(link._pending[0]).get("gestureThresholds")
 
     def test_only_reported_while_a_gesture_model_runs(self):
         self.assertIsNone(self.reported(offline_link()))
