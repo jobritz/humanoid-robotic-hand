@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 
 # The bundled OpenCV Qt plugin may not include Wayland support. Use XWayland
@@ -10,6 +11,7 @@ if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 import cv2
+import numpy as np
 
 from hand_tracker import HandTracker, draw_combined_surface
 
@@ -34,36 +36,82 @@ def load_classifier(model_path):
         return None
 
 
-def open_camera(camera_index):
-    if camera_index is None:
+class RpicamCamera:
+    """Read MJPEG frames from rpicam-vid without Python libcamera bindings."""
+
+    _MAX_FRAME_SIZE = 16 * 1024 * 1024
+
+    def __init__(self):
         try:
-            from picamera2 import Picamera2
-        except ImportError as error:
-            if error.name == "libcamera":
-                raise RuntimeError(
-                    "Picamera2 was found, but its libcamera bindings are unavailable. "
-                    "Use the apt-installed Picamera2 with the system Python and create "
-                    "the virtual environment from that same Python with "
-                    "'--system-site-packages'; do not install picamera2 with pip."
-                ) from error
+            self._process = subprocess.Popen(
+                [
+                    "rpicam-vid",
+                    "--timeout",
+                    "0",
+                    "--nopreview",
+                    "--codec",
+                    "mjpeg",
+                    "--output",
+                    "-",
+                ],
+                stdout=subprocess.PIPE,
+                bufsize=0,
+            )
+        except FileNotFoundError as error:
             raise RuntimeError(
-                "Picamera2 is required for the Raspberry Pi camera. "
-                "Install it with 'sudo apt install python3-picamera2' and create "
-                "the virtual environment from the system Python with "
-                "'--system-site-packages'."
+                "rpicam-vid was not found. Install the Raspberry Pi camera tools "
+                "with 'sudo apt install rpicam-apps'."
             ) from error
 
-        camera = Picamera2()
-        try:
-            configuration = camera.create_preview_configuration(
-                main={"format": "BGR888"}
-            )
-            camera.configure(configuration)
-            camera.start()
-        except Exception:
-            camera.close()
-            raise
-        return camera, True
+        self._buffer = bytearray()
+
+    def read(self):
+        while True:
+            start = self._buffer.find(b"\xff\xd8")
+            if start >= 0:
+                if start:
+                    del self._buffer[:start]
+                end = self._buffer.find(b"\xff\xd9", 2)
+                if end >= 0:
+                    encoded_frame = bytes(self._buffer[: end + 2])
+                    del self._buffer[: end + 2]
+                    frame = cv2.imdecode(
+                        np.frombuffer(encoded_frame, dtype=np.uint8),
+                        cv2.IMREAD_COLOR,
+                    )
+                    if frame is not None:
+                        return True, frame
+                    continue
+                if len(self._buffer) > self._MAX_FRAME_SIZE:
+                    raise RuntimeError("Received an oversized frame from rpicam-vid.")
+            elif len(self._buffer) > 1:
+                del self._buffer[:-1]
+
+            chunk = self._process.stdout.read(4096)
+            if not chunk:
+                return_code = self._process.poll()
+                if return_code is not None:
+                    raise RuntimeError(
+                        f"rpicam-vid stopped with exit code {return_code}; "
+                        "check the camera output above."
+                    )
+                return False, None
+            self._buffer.extend(chunk)
+
+    def release(self):
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+        self._process.stdout.close()
+
+
+def open_camera(camera_index):
+    if camera_index is None:
+        return RpicamCamera()
 
     camera = cv2.VideoCapture(camera_index)
     if not camera.isOpened():
@@ -71,7 +119,7 @@ def open_camera(camera_index):
         raise RuntimeError(
             f"Could not open camera {camera_index}. Check the camera connection and permissions."
         )
-    return camera, False
+    return camera
 
 
 def main():
@@ -80,7 +128,7 @@ def main():
         "--camera",
         type=int,
         default=None,
-        help="OpenCV camera index for a USB camera (default: Raspberry Pi camera)"
+        help="OpenCV camera index for a USB camera (default: Raspberry Pi camera via rpicam-vid)",
     )
     parser.add_argument(
         "--no-display",
@@ -109,7 +157,7 @@ def main():
     last_gesture = None
     coordinate_mode = {"value": "relative"}
 
-    camera, is_pi_camera = open_camera(args.camera)
+    camera = open_camera(args.camera)
 
     try:
         with HandTracker() as tracker:
@@ -128,11 +176,7 @@ def main():
                 cv2.setMouseCallback(window_name, toggle_coordinates)
 
             while True:
-                if is_pi_camera:
-                    frame = camera.capture_array()
-                    ok = frame is not None
-                else:
-                    ok, frame = camera.read()
+                ok, frame = camera.read()
                 if not ok:
                     raise RuntimeError("Could not read a frame from the camera.")
 
@@ -162,11 +206,7 @@ def main():
     finally:
         if link is not None:
             link.close()
-        if is_pi_camera:
-            camera.stop()
-            camera.close()
-        else:
-            camera.release()
+        camera.release()
         if not args.no_display:
             cv2.destroyAllWindows()
 
