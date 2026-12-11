@@ -6,7 +6,7 @@ Run MediaPipe hand tracking on a Raspberry Pi camera and, optionally, send hand 
 
 - A 64-bit Raspberry Pi OS installation
 - Python 3.11 or 3.12 (the MediaPipe dependency does not support Python 3.13)
-- A USB camera or Raspberry Pi camera available to OpenCV
+- A Raspberry Pi camera supported by `rpicam` or a USB camera
 - Internet access for the initial setup
 
 ## 1. Install the project
@@ -21,16 +21,16 @@ Install the system packages and create a Python virtual environment:
 
 ```sh
 sudo apt update
-sudo apt install -y python3-venv python3-pip
+sudo apt install -y python3-venv python3-pip python3-picamera2
 cd humanoid-robotic-hand/pi
 python3 --version
-python3 -m venv .venv
+python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first, then replace `python3` in the virtual-environment command with `python3.12`.
+`python3-picamera2` provides access to the Raspberry Pi camera through `libcamera`; the virtual environment must use `--system-site-packages` to see it. Check that `python3 --version` reports Python 3.11 or 3.12 before creating the environment. If it reports Python 3.13, install Python 3.12 first, then replace `python3` in the virtual-environment command with `python3.12`.
 
 The virtual environment is active when your shell prompt shows `(.venv)`. Activate it again whenever you open a new terminal:
 
@@ -47,10 +47,10 @@ With the virtual environment active, start hand tracking:
 python run_hand_tracking.py
 ```
 
-The camera window shows the detected hand and its landmarks. Press **q** or **Esc** to exit. If you have more than one camera, select another camera index:
+The Raspberry Pi camera is used by default. The camera window shows the detected hand and its landmarks. Press **q** or **Esc** to exit. To use a USB camera instead, pass its OpenCV camera index:
 
 ```sh
-python run_hand_tracking.py --camera 1
+python run_hand_tracking.py --camera 0
 ```
 
 To run without a display window:

@@ -34,9 +34,46 @@ def load_classifier(model_path):
         return None
 
 
+def open_camera(camera_index):
+    if camera_index is None:
+        try:
+            from picamera2 import Picamera2
+        except ImportError as error:
+            raise RuntimeError(
+                "Picamera2 is required for the Raspberry Pi camera. "
+                "Install it with 'sudo apt install python3-picamera2' and create "
+                "the virtual environment with '--system-site-packages'."
+            ) from error
+
+        camera = Picamera2()
+        try:
+            configuration = camera.create_preview_configuration(
+                main={"format": "BGR888"}
+            )
+            camera.configure(configuration)
+            camera.start()
+        except Exception:
+            camera.close()
+            raise
+        return camera, True
+
+    camera = cv2.VideoCapture(camera_index)
+    if not camera.isOpened():
+        camera.release()
+        raise RuntimeError(
+            f"Could not open camera {camera_index}. Check the camera connection and permissions."
+        )
+    return camera, False
+
+
 def main():
     parser = argparse.ArgumentParser(description="Live MediaPipe hand tracking")
-    parser.add_argument("--camera", type=int, default=0, help="OpenCV camera index (default: 0)")
+    parser.add_argument(
+        "--camera",
+        type=int,
+        default=None,
+        help="OpenCV camera index for a USB camera (default: Raspberry Pi camera)"
+    )
     parser.add_argument(
         "--no-display",
         action="store_true",
@@ -64,12 +101,7 @@ def main():
     last_gesture = None
     coordinate_mode = {"value": "relative"}
 
-    camera = cv2.VideoCapture(args.camera)
-    if not camera.isOpened():
-        camera.release()
-        raise RuntimeError(
-            f"Could not open camera {args.camera}. Check the camera connection and permissions."
-        )
+    camera, is_pi_camera = open_camera(args.camera)
 
     try:
         with HandTracker() as tracker:
@@ -88,7 +120,11 @@ def main():
                 cv2.setMouseCallback(window_name, toggle_coordinates)
 
             while True:
-                ok, frame = camera.read()
+                if is_pi_camera:
+                    frame = camera.capture_array()
+                    ok = frame is not None
+                else:
+                    ok, frame = camera.read()
                 if not ok:
                     raise RuntimeError("Could not read a frame from the camera.")
 
@@ -118,7 +154,11 @@ def main():
     finally:
         if link is not None:
             link.close()
-        camera.release()
+        if is_pi_camera:
+            camera.stop()
+            camera.close()
+        else:
+            camera.release()
         if not args.no_display:
             cv2.destroyAllWindows()
 
