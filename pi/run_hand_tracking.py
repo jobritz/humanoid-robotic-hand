@@ -39,10 +39,18 @@ def open_camera(camera_index):
         try:
             from picamera2 import Picamera2
         except ImportError as error:
+            if error.name == "libcamera":
+                raise RuntimeError(
+                    "Picamera2 was found, but its libcamera bindings are unavailable. "
+                    "Use the apt-installed Picamera2 with the system Python and create "
+                    "the virtual environment from that same Python with "
+                    "'--system-site-packages'; do not install picamera2 with pip."
+                ) from error
             raise RuntimeError(
                 "Picamera2 is required for the Raspberry Pi camera. "
                 "Install it with 'sudo apt install python3-picamera2' and create "
-                "the virtual environment with '--system-site-packages'."
+                "the virtual environment from the system Python with "
+                "'--system-site-packages'."
             ) from error
 
         camera = Picamera2()
