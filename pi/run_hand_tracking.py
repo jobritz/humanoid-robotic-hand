@@ -56,7 +56,8 @@ def main():
     parser.add_argument(
         "--gesture-model",
         metavar="FILE",
-        help="TFLite gesture model (default: model/gesture/output/gesture.tflite, labels.txt next to it)",
+        help="TFLite gesture model (default: model/gesture/output/actuators/gesture.tflite, labels.txt next to it; "
+        "for the landmark model: model/gesture/output/landmarks/gesture.tflite)",
     )
     args = parser.parse_args()
     link = open_simulation_link(args.sim) if args.sim else None

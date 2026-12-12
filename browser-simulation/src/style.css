@@ -171,6 +171,11 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.95em; }
 .prob-bar { height: 6px; border-radius: 3px; background: #2a2e37; overflow: hidden; }
 .prob-bar span { display: block; height: 100%; background: var(--accent); }
 .gesture-detected { margin: 4px 0 8px; font-size: 16px; font-weight: 600; }
+.compare-entry { padding: 6px 0; border-top: 1px solid #2a2e37; }
+.compare-entry:first-child { border-top: 0; }
+.compare-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.compare-head span { overflow-wrap: anywhere; }
+.compare-head strong { white-space: nowrap; font-size: 15px; }
 label.check { color: var(--text); }
 
 /* Trainingsdaten: Auswahl der Geste als Kacheln, die gewählte hervorgehoben. */

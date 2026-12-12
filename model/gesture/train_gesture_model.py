@@ -1,125 +1,78 @@
 """
-SCRUM-37: Gesten-Modell mit Aktuator-Stellungen als Input
-=========================================================
+Gesten-Modell trainieren (SCRUM-37, Eingabe-Varianten SCRUM-43)
+================================================================
 
-Umbau des bisherigen Bildmodells (model/train_model.py): Statt eines Kamerabildes bekommt das Modell die Stellungen
-der 8 Aktuatoren der Amazing Hand (in rad) und erkennt daraus die Geste. Ein- und Ausgabe siehe gesture_common.py.
+Das Modell erkennt aus einer Hand die Geste. Als Eingabe gibt es zwei Varianten (siehe gesture_common.py):
 
-Modell: kleines vollverbundenes Netz (MLP). Die Normalisierung der Eingabe auf -1..1 ist als erste Schicht im
-Modell enthalten, wer das Modell ausfuehrt, uebergibt also direkt die Werte in rad.
+  --input actuators   8 Aktuator-Stellungen der Amazing Hand in rad (Standard, bisherige Eingabe)
+  --input landmarks   21 MediaPipe-Landmarken, normiert auf das Koordinatensystem der Hand (63 Werte)
+
+Welche Variante besser ist, vergleicht compare_inputs.py. Die Vorverarbeitung (Landmarken -> Eingabe) ist nicht im
+Modell enthalten, sondern in hand_mapping.py / handMapping.js. Browser und Raspberry Pi erkennen an der
+Eingabegroesse (8 oder 63), welche sie anwenden muessen.
+
+Modell: kleines vollverbundenes Netz (MLP), die Normalisierung der Eingabe ist die erste Schicht im Modell.
 Export als float32-TFLite: laeuft unveraendert in der Browser-Simulation (LiteRT.js), auf dem PC und auf dem
 Raspberry Pi (LiteRT/TensorFlow Lite).
 
-Trainingsdaten: eine oder mehrere CSV-Dateien aus der Browser-Simulation ("Trainingsdaten aufnehmen") mit den
-Spalten 'label' und index_flex, index_abd, middle_flex, middle_abd, ring_flex, ring_abd, thumb_flex, thumb_abd.
-Weitere Spalten werden ignoriert, Zeilen ohne Label uebersprungen.
+Aufteilung in Training und Test (--split):
+  series  ganze Aufnahmeserien zum Testen zurueckgelegt, feste Rundenzahl (Standard). Ehrlicher Wert fuer neue
+          Aufnahmen, weil die Bilder einer Serie fast gleich sind.
+  random  geschichtete zufaellige 80:20-Aufteilung mit Early Stopping und bis zu 500 Runden (urspruengliches
+          Verfahren). Damit sind die mitgelieferten Modelle trainiert (output/actuators vom Team, output/landmarks
+          mit gleichem Verfahren und Seed), die Validierung faellt dabei zu optimistisch aus.
 
-Ergebnis (im Ordner --out, Standard ./output):
+Trainingsdaten: CSV-Dateien aus der Browser-Simulation ("Trainingsdaten aufnehmen"). Benoetigt: Spalte 'label' und
+die Welt-Landmarken wx0..wz20 (fuer --input actuators reichen auch die 8 Aktuator-Spalten). Getestet wird mit ganzen
+Aufnahmeserien, die nicht im Training waren (siehe gesture_training.series_split).
+
+Ergebnis (im Ordner --out, Standard output/<Variante>):
   gesture.tflite  -> das Modell
   labels.txt      -> welche Output-Nummer welche Geste ist
   report.txt      -> Datenmenge, Genauigkeit, Verwechslungsmatrix
 
-Beispiel:
-  python train_gesture_model.py --data aufnahme1.csv aufnahme2.csv
+Beispiele:
+  python train_gesture_model.py --data data/*.csv
+  python train_gesture_model.py --input landmarks --data data/*.csv
 """
 
 import argparse
-import os
+import glob
 import sys
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
-from gesture_common import ACTUATORS, RANGES, load_csv
-
-MIN_PER_CLASS = 5  # darunter ist weder Training noch Test sinnvoll
-
-
-def build_model(n_classes: int, hidden: list[int]):
-    import tensorflow as tf
-    from tensorflow.keras import layers as L
-
-    lo = np.array([r[0] for r in RANGES], dtype=np.float32)
-    hi = np.array([r[1] for r in RANGES], dtype=np.float32)
-    # Feste Normalisierung auf -1..1 anhand der Stellbereiche (nicht aus den Daten gelernt, damit sie bei wenigen
-    # oder einseitigen Aufnahmen nicht verrutscht).
-    norm = L.Normalization(mean=(lo + hi) / 2, variance=((hi - lo) / 2) ** 2, name="normalize")
-
-    inp = L.Input((len(ACTUATORS),), name="actuators")
-    x = norm(inp)
-    for units in hidden:
-        x = L.Dense(units, activation="relu")(x)
-        x = L.Dropout(0.1)(x)  # nur im Training aktiv
-    out = L.Dense(n_classes, activation="softmax", name="gesture")(x)
-    return tf.keras.Model(inp, out)
-
-
-def stratified_split(y: np.ndarray, val_split: float, rng):
-    """Pro Geste den gleichen Anteil zufaellig zum Testen zuruecklegen."""
-    train_idx, val_idx = [], []
-    for c in np.unique(y):
-        idx = rng.permutation(np.where(y == c)[0])
-        k = max(1, int(round(len(idx) * val_split)))
-        val_idx += list(idx[:k])
-        train_idx += list(idx[k:])
-    return np.array(train_idx), np.array(val_idx)
-
-
-def convert_tflite(model) -> bytes:
-    import tensorflow as tf
-    # Ohne Optimierungen: float32 rein, float32 raus, nur Standard-Operatoren.
-    return tf.lite.TFLiteConverter.from_keras_model(model).convert()
-
-
-def run_tflite(tflite: bytes, x: np.ndarray):
-    import warnings
-    import tensorflow as tf
-    warnings.filterwarnings("ignore", message=".*tf.lite.Interpreter is deprecated.*")
-    # Ohne XNNPACK-Delegate, damit die echten Operatoren sichtbar sind (sonst steht dort nur DELEGATE).
-    interp = tf.lite.Interpreter(
-        model_content=tflite,
-        experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES)
-    interp.allocate_tensors()
-    inp, out = interp.get_input_details()[0], interp.get_output_details()[0]
-    ops = sorted({op["op_name"] for op in interp._get_ops_details()})
-    scores = []
-    for row in x:
-        interp.set_tensor(inp["index"], row[None].astype(np.float32))
-        interp.invoke()
-        scores.append(interp.get_tensor(out["index"])[0].copy())
-    return np.array(scores), inp, out, ops
-
-
-def confusion_text(y_true, y_pred, classes) -> list[str]:
-    width = max(8, *(len(c) for c in classes))
-    lines = ["Verwechslungsmatrix (Zeile = tatsaechlich, Spalte = erkannt):",
-             " " * width + "".join(f"{c:>{width + 1}}" for c in classes)]
-    for i, c in enumerate(classes):
-        counts = [int(np.sum((y_true == i) & (y_pred == j))) for j in range(len(classes))]
-        lines.append(f"{c:<{width}}" + "".join(f"{n:>{width + 1}}" for n in counts))
-    return lines
+from gesture_common import INPUT_TYPES, load_recordings
+from gesture_training import (DEFAULT_EPOCHS, DEFAULT_HIDDEN, MIN_PER_CLASS, RANDOM_SPLIT_EPOCHS,
+                              RANDOM_SPLIT_PATIENCE, confusion_text, convert_tflite, metrics, predict, run_tflite,
+                              series_split, stratified_split, train)
 
 
 def main():
-    p = argparse.ArgumentParser(description="Trainiert das Gesten-Modell mit Aktuator-Stellungen als Input.")
-    p.add_argument("--data", type=Path, nargs="+", required=True, help="CSV-Datei(en) aus der Browser-Aufnahme")
-    p.add_argument("--out", type=Path, default=Path("output"))
-    p.add_argument("--hidden", type=int, nargs="+", default=[32, 16], help="Neuronen je verdeckter Schicht")
-    p.add_argument("--epochs", type=int, default=500)
-    p.add_argument("--batch", type=int, default=32)
-    p.add_argument("--patience", type=int, default=60,
-                   help="Abbruch, wenn sich die Testgenauigkeit so viele Runden nicht verbessert")
-    p.add_argument("--val-split", type=float, default=0.2, help="Anteil der Datensaetze nur zum Testen")
+    p = argparse.ArgumentParser(description="Trainiert das Gesten-Modell.")
+    p.add_argument("--data", nargs="+", required=True, help="CSV-Datei(en) aus der Browser-Aufnahme")
+    p.add_argument("--input", choices=list(INPUT_TYPES), default="actuators", help="Eingabe-Variante")
+    p.add_argument("--out", type=Path, help="Ausgabeordner (Standard: output/<Variante>)")
+    p.add_argument("--hidden", type=int, nargs="+", default=DEFAULT_HIDDEN, help="Neuronen je verdeckter Schicht")
+    p.add_argument("--split", choices=["series", "random"], default="series",
+                   help="Aufteilung in Training und Test (siehe oben)")
+    p.add_argument("--epochs", type=int, help=f"Trainingsrunden (Standard: series {DEFAULT_EPOCHS}, "
+                   f"random hoechstens {RANDOM_SPLIT_EPOCHS} mit Early Stopping)")
+    p.add_argument("--test-share", type=float, default=0.2, help="Anteil der Datensaetze nur zum Testen")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
+    out_dir = args.out or Path("output") / args.input
+    names = INPUT_TYPES[args.input]["names"]
+    paths = [f for pattern in args.data for f in (sorted(glob.glob(pattern)) or [pattern])]
 
-    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-
-    print(f"\n1) Lade Daten aus {', '.join(str(d) for d in args.data)}")
-    x, names, skipped = load_csv(args.data)
-    counts = Counter(names)
-    print(f"   {len(x)} Datensaetze mit Label, {skipped} ohne Label/ungueltig uebersprungen")
+    print(f"\n1) Lade Daten aus {', '.join(paths)}")
+    rec = load_recordings(paths, need_world=args.input != "actuators")
+    x = rec.features(args.input)
+    counts = Counter(rec.labels)
+    print(f"   {len(rec)} Datensaetze mit Label in {len(set(rec.series))} Aufnahmeserien, "
+          f"{rec.skipped} ohne Label/ungueltig uebersprungen")
     for name, n in sorted(counts.items()):
         print(f"   {name:<10} {n}")
     classes = sorted(counts)
@@ -128,68 +81,78 @@ def main():
         sys.exit("Fehler: Es braucht Datensaetze fuer mindestens 2 verschiedene Gesten.")
     if too_few:
         sys.exit(f"Fehler: Zu wenige Datensaetze (< {MIN_PER_CLASS}) fuer: {', '.join(too_few)}")
-    y = np.array([classes.index(n) for n in names], dtype=np.int64)
+    y = np.array([classes.index(n) for n in rec.labels], dtype=np.int64)
 
-    import tensorflow as tf
-    tf.keras.utils.set_random_seed(args.seed)
     rng = np.random.default_rng(args.seed)
-    train_idx, val_idx = stratified_split(y, args.val_split, rng)
-    x_tr, y_tr, x_va, y_va = x[train_idx], y[train_idx], x[val_idx], y[val_idx]
-    print(f"   {len(x_tr)} zum Trainieren, {len(x_va)} zum Testen")
+    if args.split == "series":
+        train_idx, test_idx, fallback = series_split(y, np.array(rec.series), args.test_share, rng)
+        split_text = "ganze Aufnahmeserien"
+        epochs = args.epochs or DEFAULT_EPOCHS
+    else:
+        train_idx, test_idx = stratified_split(y, args.test_share, rng)
+        fallback = 0
+        split_text = "zufaellig, nach Gesten geschichtet"
+        epochs = args.epochs or RANDOM_SPLIT_EPOCHS
+    x_tr, y_tr, x_te, y_te = x[train_idx], y[train_idx], x[test_idx], y[test_idx]
+    print(f"   {len(x_tr)} zum Trainieren, {len(x_te)} zum Testen ({split_text})")
+    if fallback:
+        print(f"   Hinweis: {fallback} Geste(n) mit nur einer Serie, dort zufaellig nach Datensaetzen aufgeteilt")
 
-    print("\n2) Baue Modell")
-    model = build_model(len(classes), args.hidden)
-    print(f"   8 -> {' -> '.join(map(str, args.hidden))} -> {len(classes)}, {model.count_params():,} Parameter")
+    early = args.split == "random"
+    print(f"\n2) Trainiere ({INPUT_TYPES[args.input]['title']}, {'hoechstens ' if early else ''}{epochs} Runden)")
+    model = train(args.input, x_tr, y_tr, len(classes), args.seed, args.hidden, epochs,
+                  validation=(x_te, y_te) if early else None, patience=RANDOM_SPLIT_PATIENCE if early else None)
+    print(f"   {len(names)} -> {' -> '.join(map(str, args.hidden))} -> {len(classes)}, "
+          f"{model.count_params():,} Parameter")
+    keras_scores = predict(model, x_te)
+    m = metrics(y_te, keras_scores, classes)
 
-    print("\n3) Trainiere")
-    # Seltene Gesten staerker gewichten, damit das Modell nicht einfach die haeufigste raet.
-    weights = {i: len(y_tr) / (len(classes) * max(1, np.sum(y_tr == i))) for i in range(len(classes))}
-    model.compile(optimizer=tf.keras.optimizers.Adam(3e-3), loss="sparse_categorical_crossentropy",
-                  metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="acc")])
-    model.fit(x_tr, y_tr, validation_data=(x_va, y_va), epochs=args.epochs, batch_size=args.batch,
-              class_weight=weights, verbose=0,
-              callbacks=[tf.keras.callbacks.EarlyStopping("val_acc", patience=args.patience, mode="max",
-                                                          restore_best_weights=True)])
-    float_acc = model.evaluate(x_va, y_va, verbose=0)[1]
-
-    print("\n4) Exportiere als TFLite und pruefe")
+    print("\n3) Exportiere als TFLite und pruefe")
     tflite = convert_tflite(model)
-    scores, inp, out, ops = run_tflite(tflite, x_va)
+    scores, inp, out, ops = run_tflite(tflite, x_te)
     pred = scores.argmax(axis=1)
-    tflite_acc = float(np.mean(pred == y_va))
-    reference = model.predict(x_va, verbose=0)
-    max_diff = float(np.abs(reference - scores).max())
+    tflite_acc = float(np.mean(pred == y_te))
+    max_diff = float(np.abs(keras_scores - scores).max())
 
     problems = []
-    if inp["dtype"] != np.float32 or list(inp["shape"]) != [1, len(ACTUATORS)]:
-        problems.append(f"Input ist {inp['dtype'].__name__} {list(inp['shape'])}, erwartet float32 [1, 8]")
+    if inp["dtype"] != np.float32 or list(inp["shape"]) != [1, len(names)]:
+        problems.append(f"Input ist {inp['dtype'].__name__} {list(inp['shape'])}, erwartet float32 [1, {len(names)}]")
     if list(out["shape"]) != [1, len(classes)]:
         problems.append(f"Output hat Form {list(out['shape'])}, erwartet [1, {len(classes)}]")
     if max_diff > 1e-4:
         problems.append(f"TFLite weicht vom Keras-Modell ab (max. {max_diff:.2e})")
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "gesture.tflite").write_bytes(tflite)
-    (args.out / "labels.txt").write_text("".join(f"Output[{i}] = {c}\n" for i, c in enumerate(classes)))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "gesture.tflite").write_bytes(tflite)
+    (out_dir / "labels.txt").write_text("".join(f"Output[{i}] = {c}\n" for i, c in enumerate(classes)))
 
+    input_text = ("float32 [1, 8] in rad: " + ", ".join(names) if args.input == "actuators" else
+                  "float32 [1, 63]: 21 Landmarken normiert (hand_mapping.landmarks_to_features), x0, y0, z0 ... z20")
     report = [
         f"Gesten ({len(classes)}): " + ", ".join(f"Output[{i}]={c}" for i, c in enumerate(classes)),
-        "Input: float32 [1, 8] in rad: " + ", ".join(ACTUATORS),
-        f"Daten: {len(x)} Datensaetze ({', '.join(f'{c} {counts[c]}' for c in classes)}), "
-        f"{len(x_tr)} Training / {len(x_va)} Test",
-        f"Testgenauigkeit Keras-Modell: {float_acc:.1%}",
+        f"Eingabe ({args.input}): {input_text}",
+        f"Daten: {len(x)} Datensaetze ({', '.join(f'{c} {counts[c]}' for c in classes)}) aus "
+        f"{', '.join(Path(p).name for p in paths)}",
+        f"Aufteilung: {len(x_tr)} Training / {len(x_te)} Test ({split_text}, seed {args.seed}"
+        + (f", Early Stopping, Geduld {RANDOM_SPLIT_PATIENCE}" if early else f", {epochs} Runden") + ")",
+        f"Testgenauigkeit Keras-Modell: {m['acc']:.1%}",
         f"Testgenauigkeit TFLite-Modell: {tflite_acc:.1%}",
+    ]
+    if "false_alarm" in m:
+        report.append(f"Fehlalarme (nothing als Geste erkannt): {m['false_alarm']:.1%}, "
+                      f"verpasste Gesten: {m['missed']:.1%}")
+    report += [
         f"Modellgroesse: {len(tflite):,} Bytes",
         f"Operatoren: {', '.join(ops)}",
         "",
-        *confusion_text(y_va, pred, classes),
+        *confusion_text(y_te, pred, classes),
         "",
         "Checks: " + ("alle OK" if not problems else "PROBLEME:\n  - " + "\n  - ".join(problems)),
     ]
-    (args.out / "report.txt").write_text("\n".join(report) + "\n")
+    (out_dir / "report.txt").write_text("\n".join(report) + "\n")
 
-    print("\n5) Ergebnis\n   " + "\n   ".join(report))
-    print(f"\nDateien in {args.out.resolve()}: gesture.tflite, labels.txt, report.txt")
+    print("\n4) Ergebnis\n   " + "\n   ".join(report))
+    print(f"\nDateien in {out_dir.resolve()}: gesture.tflite, labels.txt, report.txt")
     if problems:
         sys.exit(1)
 

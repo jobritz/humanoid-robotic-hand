@@ -72,7 +72,7 @@
       </section>
 
       <section>
-        <h2>Gesten-Modell (Aktuatoren)</h2>
+        <h2>Gesten-Modell</h2>
         <label>Modell (.tflite)
           <select id="gesture-model-select"></select>
         </label>
@@ -81,7 +81,7 @@
           <button id="gesture-open">Datei öffnen…</button>
         </div>
         <input id="gesture-file-input" type="file" accept=".tflite,.txt" multiple hidden />
-        <p id="gesture-info" class="info">Erkennt die Geste aus den 8 Aktuator-Stellungen der Hand (erzeugt mit <code>model/gesture</code>).</p>
+        <p id="gesture-info" class="info">Erkennt die Geste der Hand vor der Kamera (erzeugt mit <code>model/gesture</code>). Eingabe je nach Modell: 8 Aktuator-Stellungen oder 21 normierte Landmarken.</p>
         <p class="hint">Beim Öffnen <code>gesture.tflite</code> und <code>labels.txt</code> zusammen auswählen.</p>
         <div id="gesture-result" hidden>
           <p id="gesture-detected" class="gesture-detected"></p>
@@ -94,10 +94,29 @@
       </section>
 
       <section>
+        <h2>Modellvergleich (live)</h2>
+        <p class="hint">Alle mitgelieferten Gesten-Modelle (Aktuatoren und Landmarken) werten gleichzeitig dieselbe Hand aus.
+          Geste wählen, mit der Hand zeigen und vergleichen; bei „Keine Geste“ sind Treffer = keine Fehlalarme.</p>
+        <label>Gezeigte Geste
+          <select id="compare-expected"></select>
+        </label>
+        <div class="row">
+          <button id="compare-toggle">Vergleich starten</button>
+          <button id="compare-reset">Zurücksetzen</button>
+        </div>
+        <div id="compare-result" hidden></div>
+        <p id="compare-info" class="info"></p>
+      </section>
+
+      <section>
         <h2>Trainingsdaten aufnehmen</h2>
         <p class="hint">Für das Gesten-Modell: Geste wählen, mit der echten Hand vor der Kamera zeigen und speichern.
-          Gespeichert werden die daraus berechneten Aktuator-Stellungen, also genau die Eingabe des Modells.</p>
+          Gespeichert werden die Landmarken und die daraus berechneten Aktuator-Stellungen, also die Eingabe beider
+          Modell-Varianten.</p>
         <div id="rec-gestures" class="gesture-pick" role="radiogroup" aria-label="Geste"></div>
+        <label>Person (optional, für den Test mit fremden Händen)
+          <input id="rec-person" type="text" placeholder="z. B. Vorname" autocomplete="off" />
+        </label>
         <div class="row">
           <button id="rec-save" class="primary">Speichern (Leertaste)</button>
         </div>

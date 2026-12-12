@@ -22,6 +22,18 @@ Die Kalibrierung stammt aus 316 Aufnahmen echter Haende (Testdaten Roboterhand.c
 5. bzw. 95. Perzentil der Beuge-Merkmale und Median der Spreizung bei gestreckten Fingern.
 Mittlere Abweichung zur nachgestellten Zielpose dort: Beugung 15-19 Grad, Spreizung 16-18 Grad.
 Die Merkmale haengen nicht davon ab, ob es eine linke oder rechte Hand ist.
+
+Zweite Eingabe-Variante (SCRUM-43): normierte Landmarken
+---------------------------------------------------------
+landmarks_to_features() gibt statt der 8 Aktuator-Stellungen alle 21 Landmarken als 63 Zahlen zurueck, aber in einem
+Koordinatensystem der Hand, damit die Werte nur von der Fingerhaltung abhaengen und nicht davon, wie die Hand im Raum
+liegt oder wie gross sie ist:
+  - Ursprung = Handgelenk (Landmarke 0)
+  - x = Handrichtung (Handgelenk -> Mittelfinger-Grundgelenk), y = quer zur Daumenseite, z = senkrecht zur Handflaeche
+    (gleiche Achsen wie bei der Spreizung oben)
+  - Massstab: Abstand Handgelenk -> Mittelfinger-Grundgelenk = 1 (gleicht unterschiedlich grosse Haende aus)
+  - linke Haende werden gespiegelt (z umgedreht), damit linke und rechte Hand gleich aussehen. Dafuer braucht es die
+    Haendigkeit von MediaPipe ("Left"/"Right"), die Browser, Aufnahme-CSV und Raspberry Pi mitliefern.
 """
 
 import math
@@ -37,6 +49,12 @@ CALIBRATION = {
     "thumb":  {"open": 0.334, "fist": 1.977, "abd_neutral": 0.659},
 }
 FINGERS = [("index", [5, 6, 7, 8]), ("middle", [9, 10, 11, 12]), ("ring", [13, 14, 15, 16]), ("thumb", [1, 2, 3, 4])]
+
+# Normierte Landmarken: Namen der 63 Werte (Landmarke i, Achse im Koordinatensystem der Hand, siehe oben).
+LANDMARK_FEATURES = [f"{axis}{i}" for i in range(21) for axis in "xyz"]
+# Haende mit dieser Haendigkeit (laut MediaPipe) werden gespiegelt. Welche Seite, ist egal, es muss nur ueberall
+# dieselbe sein (handMapping.js: MIRRORED_HANDEDNESS).
+MIRRORED_HANDEDNESS = "Left"
 
 
 def _xyz(p):
@@ -60,16 +78,31 @@ def _angle(a, b):
     return math.acos(min(1.0, max(-1.0, _dot(_unit(a), _unit(b)))))
 
 
-def raw_features(landmarks):
-    """21 Landmarken -> je Finger (Beugung, Spreizung) als Roh-Winkel in rad, Reihenfolge wie FINGERS."""
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _points(landmarks):
     lm = [_xyz(p) for p in landmarks]
     if len(lm) != 21:
         raise ValueError(f"Erwartet werden 21 Landmarken, erhalten: {len(lm)}")
-    wrist = lm[0]
-    fwd = _unit(_sub(lm[9], wrist))                       # Handrichtung
+    return lm
+
+
+def _hand_axes(lm):
+    """Handrichtung (Handgelenk -> Mittelfinger-Grundgelenk) und Querrichtung zur Daumenseite, beide Einheitsvektoren."""
+    fwd = _unit(_sub(lm[9], lm[0]))
     s = _sub(lm[5], lm[17])                               # quer ueber die Hand, zur Daumenseite
     k = _dot(s, fwd)
     side = _unit((s[0] - k * fwd[0], s[1] - k * fwd[1], s[2] - k * fwd[2]))
+    return fwd, side
+
+
+def raw_features(landmarks):
+    """21 Landmarken -> je Finger (Beugung, Spreizung) als Roh-Winkel in rad, Reihenfolge wie FINGERS."""
+    lm = _points(landmarks)
+    wrist = lm[0]
+    fwd, side = _hand_axes(lm)
 
     out = []
     for name, (a, b, c, d) in FINGERS:
@@ -92,6 +125,23 @@ def landmarks_to_actuators(landmarks, calibration=CALIBRATION):
         t = min(1.0, max(0.0, (bend - cal["open"]) / (cal["fist"] - cal["open"])))
         abd = (spread - cal["abd_neutral"]) * (1.0 - t)
         values += [t * FLEX_MAX, min(ABD_MAX, max(-ABD_MAX, abd))]
+    return values
+
+
+def landmarks_to_features(landmarks, handedness=None):
+    """21 MediaPipe-world-landmarks -> 63 normierte Koordinaten (Reihenfolge wie LANDMARK_FEATURES), siehe Kopf der Datei.
+    handedness: "Left"/"Right" von MediaPipe; ohne Angabe wird nicht gespiegelt."""
+    lm = _points(landmarks)
+    wrist = lm[0]
+    fwd, side = _hand_axes(lm)
+    normal = _cross(fwd, side)
+    if handedness == MIRRORED_HANDEDNESS:
+        normal = (-normal[0], -normal[1], -normal[2])
+    scale = math.sqrt(_dot(_sub(lm[9], wrist), _sub(lm[9], wrist))) or 1.0
+    values = []
+    for p in lm:
+        d = _sub(p, wrist)
+        values += [_dot(d, fwd) / scale, _dot(d, side) / scale, _dot(d, normal) / scale]
     return values
 
 
