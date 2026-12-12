@@ -205,6 +205,19 @@ kbd {
   from { box-shadow: 0 0 0 4px #fff, 0 4px 16px rgb(0 0 0 / 0.45); }
 }
 
+/* Schwellenwert der Gestenerkennung: Strich auf den Balken des Gesten-Modells; eine unsichere Geste wird gedämpft. */
+#gesture-outputs .prob-bar { position: relative; }
+#gesture-outputs .prob-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--threshold, 0) * 100% - 1px);
+  width: 2px;
+  background: var(--text);
+}
+.gesture-detected.uncertain { color: var(--muted); }
+
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
   #panel { height: auto; order: 2; border-right: 0; }

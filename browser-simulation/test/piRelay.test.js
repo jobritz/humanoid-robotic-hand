@@ -68,6 +68,27 @@ test('Nachrichten von der Simulation erreichen den Pi nicht', async () => {
   }
 });
 
+test('Schwellenwert von der Simulation erreicht den Pi, geprüft und neu verpackt; nicht die anderen Simulationen', async () => {
+  const { connect, close } = await setup();
+  try {
+    const sim = await connect(SIM_PATH);
+    const otherSim = await connect(SIM_PATH);
+    const pi = await connect(PI_PATH);
+    const thresholds = (ws) => ws.messages.filter((m) => m.includes('gestureThreshold'));
+    sim.send('{"type":"gestureThreshold","value":2}'); // ungültig: verworfen
+    sim.send('{"type":"gestureThreshold","value":"0.5"}'); // ungültig: verworfen
+    sim.send(Buffer.from('{"type":"gestureThreshold","value":0.5}')); // binär: verworfen
+    sim.send('{"type":"gestureThreshold","value":0.65,"extra":true}');
+    await until(() => thresholds(pi).length >= 1);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(thresholds(pi), ['{"type":"gestureThreshold","value":0.65}']);
+    assert.deepEqual(thresholds(otherSim), []);
+    assert.deepEqual(thresholds(sim), []);
+  } finally {
+    await close();
+  }
+});
+
 test('Status: beide Seiten erfahren, wer verbunden ist', async () => {
   const { connect, close } = await setup();
   try {

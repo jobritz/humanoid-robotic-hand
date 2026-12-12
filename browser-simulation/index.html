@@ -71,6 +71,17 @@
         <p id="pi-detected" class="info"></p>
       </section>
 
+      <section id="gesture-threshold-section">
+        <h2>Gesten-Schwellenwert</h2>
+        <div class="control">
+          <div class="control-head">
+            <span id="gesture-threshold-label">Geste zählt ab einer Sicherheit von</span><output id="gesture-threshold-value"></output>
+          </div>
+          <input id="gesture-threshold" type="range" min="0" max="100" step="1" aria-labelledby="gesture-threshold-label" />
+        </div>
+        <p id="gesture-threshold-info" class="info"></p>
+      </section>
+
       <section>
         <h2>Gesten-Modell (Aktuatoren)</h2>
         <label>Modell (.tflite)

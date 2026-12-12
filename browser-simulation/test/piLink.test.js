@@ -8,15 +8,31 @@ const hand = (overrides = {}) =>
   JSON.stringify({ type: 'hand', hand: { relativeLandmarks: points, handedness: 'Right', score: 0.98 }, gesture: { label: 'rock', score: 0.9 }, ...overrides });
 
 test('gültige Handnachricht wird übernommen', () => {
-  assert.deepEqual(parsePiMessage(hand()), {
+  assert.deepEqual(parsePiMessage(hand({ gestureThreshold: 0.8 })), {
     type: 'hand',
     hand: { landmarks: points, handedness: 'Right', score: 0.98 },
     gesture: { label: 'rock', score: 0.9 },
+    gestureThreshold: 0.8,
   });
 });
 
-test('keine Hand im Bild: hand = null, Geste optional', () => {
-  assert.deepEqual(parsePiMessage(JSON.stringify({ type: 'hand', hand: null })), { type: 'hand', hand: null, gesture: null });
+test('keine Hand im Bild: hand = null, Geste und Schwellenwert optional', () => {
+  assert.deepEqual(parsePiMessage(JSON.stringify({ type: 'hand', hand: null })), {
+    type: 'hand',
+    hand: null,
+    gesture: null,
+    gestureThreshold: null,
+  });
+});
+
+test('Schwellenwert des Pi: fehlt ohne Gesten-Modell, ungültige Werte werden ignoriert', () => {
+  assert.equal(parsePiMessage(hand()).gestureThreshold, null);
+  assert.equal(parsePiMessage(hand({ gestureThreshold: 0 })).gestureThreshold, 0);
+  for (const gestureThreshold of [1.5, -0.2, '0.8', null]) {
+    const msg = parsePiMessage(hand({ gestureThreshold }));
+    assert.equal(msg.gestureThreshold, null, String(gestureThreshold));
+    assert.deepEqual(msg.gesture, { label: 'rock', score: 0.9 }, 'Hand und Geste bleiben gültig');
+  }
 });
 
 test('Statusnachricht des Relays', () => {
