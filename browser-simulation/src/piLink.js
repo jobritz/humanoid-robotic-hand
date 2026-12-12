@@ -5,16 +5,17 @@
 //   { "type": "hand",
 //     "hand": { "relativeLandmarks": [[x, y, z] × 21], "handedness": "Right", "score": 0.98 } | null,
 //     "gesture": { "label": "rock", "score": 0.97 } | null,
-//     "gestureThreshold": 0.8 }
+//     "gestureThresholds": { "values": { "rock": 0.7, "paper": 0.8, "scissors": 0.8 }, "saved": { … } } }
 // relativeLandmarks sind die MediaPipe-worldLandmarks in m, bezogen auf das Handgelenk (Landmarke 0 abgezogen, also
 // Handgelenk = [0, 0, 0]). Die Umrechnung in Aktuator-Stellungen (handMapping.js) nutzt nur Differenzen und liefert mit
 // diesen Werten dasselbe wie mit den Original-worldLandmarks.
-// gestureThreshold ist der Schwellenwert des Pi (siehe gestureThreshold.js): Gesten mit geringerer Sicherheit schickt er
-// nicht (gesture = null). Das Feld fehlt, wenn auf dem Pi kein Gesten-Modell läuft.
+// gestureThresholds sind die Schwellenwerte des Pi je Geste (siehe gestureThreshold.js): die gerade gültigen (values) und
+// die nach einem Neustart (saved). Gesten mit geringerer Sicherheit schickt er nicht (gesture = null). Das Feld fehlt, wenn
+// auf dem Pi kein Gesten-Modell läuft.
 // Vom Relay kommt außerdem { "type": "status", "pi": n, "sim": m }: Anzahl verbundener Raspberry Pis und Simulationen.
-// In die Gegenrichtung geht nur { "type": "gestureThreshold", "value": 0.7 } (sendGestureThreshold).
+// In die Gegenrichtung gehen nur neue Schwellenwerte (gestureThresholdsMessage in gestureThreshold.js).
 
-import { gestureThresholdMessage, isGestureThreshold } from './gestureThreshold.js';
+import { parseThresholds } from './gestureThreshold.js';
 
 export const SIM_PATH = '/sim';
 const LANDMARK_COUNT = 21;
@@ -27,7 +28,7 @@ const isPoint = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFi
  * Ungültige Nachrichten werden verworfen, damit nie halbe Daten die Hand verstellen.
  * @param {string} text
  * @returns {{type: 'hand', hand: {landmarks: number[][], handedness: string|null, score: number|null}|null,
- *            gesture: {label: string, score: number}|null, gestureThreshold: number|null}
+ *            gesture: {label: string, score: number}|null, gestureThresholds: {values: object, saved: object}|null}
  *          | {type: 'status', pi: number, sim: number} | null}
  */
 export function parsePiMessage(text) {
@@ -54,8 +55,9 @@ export function parsePiMessage(text) {
   }
   const g = msg.gesture;
   const gesture = g && typeof g.label === 'string' && Number.isFinite(g.score) ? { label: g.label, score: g.score } : null;
-  const gestureThreshold = isGestureThreshold(msg.gestureThreshold) ? msg.gestureThreshold : null;
-  return { type: 'hand', hand, gesture, gestureThreshold };
+  const values = parseThresholds(msg.gestureThresholds?.values);
+  const saved = parseThresholds(msg.gestureThresholds?.saved);
+  return { type: 'hand', hand, gesture, gestureThresholds: values && saved && { values, saved } };
 }
 
 /** WebSocket-Verbindung zum Relay mit automatischem Wiederverbinden. */
@@ -86,11 +88,9 @@ export class PiLink {
     this.socket = null;
   }
 
-  /** Schickt dem Pi (über das Relay) einen neuen Schwellenwert der Gestenerkennung; false ohne Verbindung zum Relay. */
-  sendGestureThreshold(value) {
-    if (this.socket?.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(gestureThresholdMessage(value));
-    return true;
+  /** Schickt dem Pi (über das Relay) eine Nachricht; ohne Verbindung zum Relay geht sie verloren. */
+  send(message) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(message);
   }
 
   connect() {

@@ -72,13 +72,30 @@
       </section>
 
       <section id="gesture-threshold-section">
-        <h2>Gesten-Schwellenwert</h2>
+        <h2>Gesten-Schwellenwerte</h2>
+        <p class="hint">Eine Geste zählt ab dieser Sicherheit:</p>
         <div class="control">
           <div class="control-head">
-            <span id="gesture-threshold-label">Geste zählt ab einer Sicherheit von</span><output id="gesture-threshold-value"></output>
+            <label for="gesture-threshold-rock">Stein</label><output id="gesture-threshold-rock-value"></output>
           </div>
-          <input id="gesture-threshold" type="range" min="0" max="100" step="1" aria-labelledby="gesture-threshold-label" />
+          <input id="gesture-threshold-rock" type="range" min="0" max="100" step="1" />
         </div>
+        <div class="control">
+          <div class="control-head">
+            <label for="gesture-threshold-scissors">Schere</label><output id="gesture-threshold-scissors-value"></output>
+          </div>
+          <input id="gesture-threshold-scissors" type="range" min="0" max="100" step="1" />
+        </div>
+        <div class="control">
+          <div class="control-head">
+            <label for="gesture-threshold-paper">Papier</label><output id="gesture-threshold-paper-value"></output>
+          </div>
+          <input id="gesture-threshold-paper" type="range" min="0" max="100" step="1" />
+        </div>
+        <div class="row">
+          <button id="gesture-threshold-save">Speichern</button>
+        </div>
+        <p id="gesture-threshold-status" class="info"></p>
         <p id="gesture-threshold-info" class="info"></p>
       </section>
 

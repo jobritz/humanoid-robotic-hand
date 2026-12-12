@@ -1,22 +1,37 @@
-"""Tests for the gesture threshold (gesture_threshold.py and its use in simulation_link.py); no camera, MediaPipe or
+"""Tests for the gesture thresholds (gesture_threshold.py and their use in simulation_link.py); no camera, MediaPipe or
 network needed. Run: python -m unittest test_gesture_threshold"""
 
 import argparse
+import contextlib
+import io
 import json
 import math
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
-from gesture_threshold import DEFAULT_THRESHOLD, GestureThreshold, parse_threshold, threshold_argument
+from gesture_threshold import DEFAULT_THRESHOLD, GESTURES, GestureThresholds, parse_threshold, threshold_argument
 from simulation_link import SimulationLink, build_message
 
 
-class ParseThresholdTest(unittest.TestCase):
+class ThresholdsTestCase(unittest.TestCase):
+    """Gives every test its own file, so that thresholds saved on this device do not matter."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "thresholds.json"
+
+    def thresholds(self, **overrides):
+        return GestureThresholds(overrides, self.path)
+
+
+class ParseTest(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(parse_threshold("0.8"), 0.8)
         self.assertEqual(parse_threshold(0), 0.0)
         self.assertEqual(parse_threshold(1), 1.0)
-        self.assertEqual(parse_threshold(0.65), 0.65)
 
     def test_invalid(self):
         for value in ["-0.1", 1.01, "abc", None, math.nan, math.inf, True, [0.5]]:
@@ -24,33 +39,61 @@ class ParseThresholdTest(unittest.TestCase):
                 parse_threshold(value)
 
     def test_command_line_argument(self):
-        self.assertEqual(threshold_argument("0.9"), 0.9)
-        with self.assertRaises(argparse.ArgumentTypeError):
-            threshold_argument("80")
+        self.assertEqual(threshold_argument("0.9"), dict.fromkeys(GESTURES, 0.9))
+        self.assertEqual(threshold_argument("rock=0.9, paper=0.7"), {"rock": 0.9, "paper": 0.7})
+        for text in ["80", "rock", "rock=2", "fist=0.5", "rock=0.9,0.7", "rock=0.9,"]:
+            with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
+                threshold_argument(text)
 
 
-class GestureThresholdTest(unittest.TestCase):
+class GestureThresholdsTest(ThresholdsTestCase):
     def test_default(self):
-        self.assertEqual(GestureThreshold().value, DEFAULT_THRESHOLD)
+        thresholds = self.thresholds()
+        self.assertEqual(thresholds.values, dict.fromkeys(GESTURES, DEFAULT_THRESHOLD))
+        self.assertEqual(thresholds.saved, thresholds.values)
 
-    def test_apply(self):
-        threshold = GestureThreshold(0.8)
-        self.assertEqual(threshold.apply(("rock", 0.95)), ("rock", 0.95))
-        self.assertEqual(threshold.apply(("rock", 0.8)), ("rock", 0.8))  # "from 80 %" includes 80 %
-        self.assertIsNone(threshold.apply(("rock", 0.79)))
-        self.assertIsNone(threshold.apply(None))
+    def test_apply_uses_the_threshold_of_the_gesture(self):
+        thresholds = self.thresholds(rock=0.9, paper=0.6)
+        self.assertEqual(thresholds.apply(("rock", 0.9)), ("rock", 0.9))  # "from 90 %" includes 90 %
+        self.assertIsNone(thresholds.apply(("rock", 0.89)))
+        self.assertEqual(thresholds.apply(("paper", 0.6)), ("paper", 0.6))
+        self.assertIsNone(thresholds.apply(("scissors", 0.79)))
+        self.assertIsNone(thresholds.apply(None))
 
-    def test_zero_lets_everything_through(self):
-        self.assertEqual(GestureThreshold(0).apply(("nothing", 0.3)), ("nothing", 0.3))
+    def test_labels_without_own_threshold(self):
+        thresholds = self.thresholds(rock=0, paper=0, scissors=0)
+        self.assertEqual(thresholds.apply(("nothing", 0.3)), ("nothing", 0.3))
+        self.assertIsNone(thresholds.apply(("pointing", 0.79)))  # gesture of another model: default threshold
 
+    def test_saved_values_survive_a_restart(self):
+        thresholds = self.thresholds()
+        thresholds.update({"rock": 0.55})
+        self.assertEqual(thresholds.saved["rock"], DEFAULT_THRESHOLD)
+        self.assertEqual(self.thresholds().values["rock"], DEFAULT_THRESHOLD)  # changed, but not saved
+        thresholds.save()
+        self.assertEqual(thresholds.saved["rock"], 0.55)
+        self.assertEqual(self.thresholds().values, {"rock": 0.55, "paper": 0.8, "scissors": 0.8})
 
-class MessageTest(unittest.TestCase):
-    def test_threshold_reported_while_a_gesture_model_runs(self):
-        message = json.loads(build_message(None, None, 0.75))
-        self.assertEqual(message, {"type": "hand", "hand": None, "gesture": None, "gestureThreshold": 0.75})
+    def test_command_line_overrides_saved_values(self):
+        thresholds = self.thresholds(rock=0.5, paper=0.5)
+        thresholds.save()
+        restarted = self.thresholds(rock=0.9)
+        self.assertEqual(restarted.values, {"rock": 0.9, "paper": 0.5, "scissors": 0.8})
+        self.assertEqual(restarted.saved, {"rock": 0.5, "paper": 0.5, "scissors": 0.8})
 
-    def test_no_threshold_without_gesture_model(self):
-        self.assertNotIn("gestureThreshold", json.loads(build_message(None)))
+    def test_damaged_file_is_ignored(self):
+        for text in ["", "no json", "[1]", '{"rock": 7}']:
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as output:
+                self.path.write_text(text, encoding="utf-8")
+                self.assertEqual(self.thresholds().values["rock"], DEFAULT_THRESHOLD)
+                self.assertIn("Ignoring saved gesture thresholds", output.getvalue())
+
+    def test_invalid_update_changes_nothing(self):
+        thresholds = self.thresholds()
+        for values in [None, [0.5], {"rock": 0.5, "paper": 3}, {"fist": 0.5}]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                thresholds.update(values)
+        self.assertEqual(thresholds.values, dict.fromkeys(GESTURES, DEFAULT_THRESHOLD))
 
 
 class FakeWebSocket:
@@ -65,53 +108,65 @@ class FakeWebSocket:
         return self.texts.pop(0)
 
 
-def offline_link():
+def offline_link(thresholds=None):
     """A SimulationLink without its connection thread, for testing what it does with sent and received messages."""
     link = object.__new__(SimulationLink)
     link._condition = threading.Condition()
     link._pending = None
     link.events = []
     link._on_event = link.events.append
-    link.gesture_threshold = None
+    link.gesture_thresholds = thresholds
     return link
 
 
-class SimulationLinkThresholdTest(unittest.TestCase):
-    def test_send_reports_the_current_threshold(self):
-        link = offline_link()
+class SimulationLinkThresholdsTest(ThresholdsTestCase):
+    def reported(self, link):
         link.send(None)
-        self.assertNotIn("gestureThreshold", json.loads(link._pending))
-        link.gesture_threshold = GestureThreshold(0.6)
-        link.send(None)
-        self.assertEqual(json.loads(link._pending)["gestureThreshold"], 0.6)
+        return json.loads(link._pending).get("gestureThresholds")
 
-    def test_simulation_changes_the_threshold(self):
-        link = offline_link()
-        link.gesture_threshold = GestureThreshold(0.8)
-        link._drain(FakeWebSocket('{"type":"status","pi":1,"sim":1}', '{"type":"gestureThreshold","value":0.55}'))
-        self.assertEqual(link.gesture_threshold.value, 0.55)
-        self.assertIn("Gesture threshold set to 55% by the simulation", link.events)
-        link.send(None)
-        self.assertEqual(json.loads(link._pending)["gestureThreshold"], 0.55)
+    def test_only_reported_while_a_gesture_model_runs(self):
+        self.assertIsNone(self.reported(offline_link()))
+        self.assertNotIn("gestureThresholds", json.loads(build_message(None)))
+        self.assertEqual(
+            self.reported(offline_link(self.thresholds(rock=0.6))),
+            {"values": {"rock": 0.6, "paper": 0.8, "scissors": 0.8}, "saved": dict.fromkeys(GESTURES, 0.8)},
+        )
 
-    def test_invalid_messages_keep_the_threshold(self):
-        link = offline_link()
-        link.gesture_threshold = GestureThreshold(0.8)
+    def test_simulation_changes_and_saves(self):
+        link = offline_link(self.thresholds())
+        link._drain(FakeWebSocket('{"type":"status","pi":1,"sim":1}', '{"type":"gestureThresholds","values":{"rock":0.55}}'))
+        self.assertEqual(self.reported(link)["values"], {"rock": 0.55, "paper": 0.8, "scissors": 0.8})
+        self.assertEqual(self.reported(link)["saved"], dict.fromkeys(GESTURES, 0.8))
+        self.assertIn("Gesture thresholds set by the simulation: rock 55%, paper 80%, scissors 80%", link.events)
+        self.assertFalse(self.path.exists())
+        link._drain(FakeWebSocket('{"type":"gestureThresholds","values":{"rock":0.55,"paper":0.9},"save":true}'))
+        self.assertEqual(self.reported(link)["saved"], {"rock": 0.55, "paper": 0.9, "scissors": 0.8})
+        self.assertEqual(self.thresholds().values, {"rock": 0.55, "paper": 0.9, "scissors": 0.8})
+
+    def test_failed_save_is_reported(self):
+        link = offline_link(GestureThresholds(path=self.path.parent / "missing" / "thresholds.json"))
+        link._drain(FakeWebSocket('{"type":"gestureThresholds","values":{"rock":0.5},"save":true}'))
+        self.assertEqual(self.reported(link)["values"]["rock"], 0.5)  # applies until the restart
+        self.assertEqual(self.reported(link)["saved"]["rock"], DEFAULT_THRESHOLD)
+        self.assertIn("Could not save the gesture thresholds", link.events[0])
+
+    def test_invalid_messages_change_nothing(self):
+        link = offline_link(self.thresholds())
         link._drain(
             FakeWebSocket(
-                '{"type":"gestureThreshold","value":3}',
-                '{"type":"gestureThreshold","value":"x"}',
-                '{"type":"gestureThreshold"}',
+                '{"type":"gestureThresholds","values":{"rock":3},"save":true}',
+                '{"type":"gestureThresholds","values":0.5}',
+                '{"type":"gestureThresholds"}',
                 "[1, 2]",
                 "no json",
             )
         )
-        self.assertEqual(link.gesture_threshold.value, 0.8)
+        self.assertEqual(link.gesture_thresholds.values, dict.fromkeys(GESTURES, DEFAULT_THRESHOLD))
+        self.assertFalse(self.path.exists())
 
     def test_ignored_without_gesture_model(self):
         link = offline_link()
-        link._drain(FakeWebSocket('{"type":"gestureThreshold","value":0.5}'))
-        self.assertIsNone(link.gesture_threshold)
+        link._drain(FakeWebSocket('{"type":"gestureThresholds","values":{"rock":0.5}}'))
         self.assertEqual(link.events, [])
 
 

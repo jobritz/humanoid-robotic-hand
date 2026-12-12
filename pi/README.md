@@ -81,14 +81,19 @@ python run_hand_tracking.py --sim 192.168.1.20
 
 The default simulation port is `5173`. To run without a camera window, add `--no-display`.
 
-### Gesture threshold
+### Gesture thresholds
 
-The Pi sends a recognized gesture to the simulation only if the gesture model is at least 80% sure; otherwise it sends the hand without a gesture. To use a different threshold, pass a value from 0 to 1:
+The Pi sends a recognized gesture to the simulation only if the gesture model is sure enough; otherwise it sends the hand without a gesture. Rock, paper and scissors each have their own threshold, 80% by default.
+
+Set the thresholds in the simulation under **Gesten-Schwellenwerte** (Gesture thresholds) while the Pi runs. Moving a slider applies until the Pi restarts. **Speichern** (Save) also writes the values to `gesture_thresholds.json` in this folder, so they apply after every restart; delete the file to return to 80%. The Pi prints each change, for example `Gesture thresholds saved by the simulation: rock 70%, paper 80%, scissors 90%`.
+
+To start with other values than the saved ones, pass one value from 0 to 1 for all gestures, or values for single gestures:
 
 ```sh
 python run_hand_tracking.py --sim 192.168.1.20 --gesture-threshold 0.9
+python run_hand_tracking.py --sim 192.168.1.20 --gesture-threshold rock=0.9,paper=0.7
 ```
 
-The **Gesten-Schwellenwert** (Gesture threshold) slider in the simulation shows the Pi's threshold and changes it while the Pi runs; the Pi then prints, for example, `Gesture threshold set to 90% by the simulation`. When the Pi restarts, the `--gesture-threshold` value applies again. See [Gesture threshold](../browser-simulation/README.md#gesture-threshold) in the simulation guide.
+See [Gesture thresholds](../browser-simulation/README.md#gesture-thresholds) in the simulation guide.
 
 If the runtime is unavailable for your Python version or Raspberry Pi, hand tracking still works; run with `--no-gesture` to send landmarks without gesture predictions.
