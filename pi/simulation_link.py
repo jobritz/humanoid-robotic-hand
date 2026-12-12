@@ -10,6 +10,10 @@ Design for a fluent motion:
   never lags behind.
 * TCP_NODELAY and no compression: every message leaves immediately.
 * The connection is re-established automatically.
+
+Gesture thresholds (gesture_threshold.py): when ``gesture_thresholds`` is set, every message reports the values, and the
+simulation can change them with ``{"type": "gestureThresholds", "values": {"rock": 0.7, ...}, "save": false}``, which the
+relay forwards to the Pi. With ``"save": true`` the Pi also keeps them for the next start.
 """
 
 import json
@@ -36,12 +40,13 @@ def simulation_url(value):
     return f"ws://{host}:{parts.port or DEFAULT_PORT}{parts.path if parts.path not in ('', '/') else PI_PATH}"
 
 
-def build_message(hand_data, gesture=None):
+def build_message(hand_data, gesture=None, gesture_thresholds=None):
     """JSON text for one camera frame.
 
     ``hand_data`` is the result of ``HandTracker.detect()`` (or None without a hand), ``gesture`` a tuple
     ``(label, score)`` or None. The hand is sent as 21 points relative to the wrist (``relativeLandmarks``), rounded to
-    0.01 mm, which keeps a message below 1 kB.
+    0.01 mm, which keeps a message below 1 kB. ``gesture_thresholds`` (GestureThresholds) are only included
+    if they are given, i.e. when a gesture model runs.
     """
     hand = None
     if hand_data is not None:
@@ -57,6 +62,8 @@ def build_message(hand_data, gesture=None):
         "hand": hand,
         "gesture": None if gesture is None else {"label": gesture[0], "score": round(float(gesture[1]), 3)},
     }
+    if gesture_thresholds is not None:
+        message["gestureThresholds"] = {"values": gesture_thresholds.values, "saved": gesture_thresholds.saved}
     return json.dumps(message, separators=(",", ":"))
 
 
@@ -70,12 +77,15 @@ class SimulationLink:
         self._condition = threading.Condition()
         self._stopped = False
         self.connected = False
+        # gesture_threshold.GestureThresholds while a gesture model runs, otherwise None: the values are sent with every
+        # frame, and the simulation may change them.
+        self.gesture_thresholds = None
         self._thread = threading.Thread(target=self._run, name="simulation-link", daemon=True)
         self._thread.start()
 
     def send(self, hand_data, gesture=None):
         """Queue the newest frame (replaces a frame that has not been sent yet). Returns immediately."""
-        message = build_message(hand_data, gesture)
+        message = build_message(hand_data, gesture, self.gesture_thresholds)
         with self._condition:
             self._pending = message
             self._condition.notify()
@@ -111,18 +121,38 @@ class SimulationLink:
             return message
 
     def _drain(self, ws):
-        """Read the status messages of the relay. This also notices a connection that was closed from the other side."""
+        """Read the messages of the relay: its status and gesture thresholds set in the simulation. This also notices a
+        connection that was closed from the other side."""
         while True:
             try:
                 text = ws.recv(timeout=0)
             except TimeoutError:
                 return
             try:
-                status = json.loads(text)
+                message = json.loads(text)
             except (TypeError, ValueError):
                 continue
-            if status.get("type") == "status":
-                self._on_event(f"{status.get('sim', '?')} simulation(s) connected to the relay")
+            if not isinstance(message, dict):
+                continue
+            if message.get("type") == "status":
+                self._on_event(f"{message.get('sim', '?')} simulation(s) connected to the relay")
+            elif message.get("type") == "gestureThresholds":
+                self._set_gesture_thresholds(message.get("values"), message.get("save") is True)
+
+    def _set_gesture_thresholds(self, values, save):
+        thresholds = self.gesture_thresholds
+        if thresholds is None:
+            return  # no gesture model: there is nothing to filter
+        try:
+            thresholds.update(values)
+            if save:
+                thresholds.save()
+        except ValueError as error:
+            self._on_event(f"Ignored gesture thresholds from the simulation: {error}")
+        except OSError as error:
+            self._on_event(f"Could not save the gesture thresholds: {error}")
+        else:
+            self._on_event(f"Gesture thresholds {'saved' if save else 'set'} by the simulation: {thresholds}")
 
     def _run(self):
         attempt = 0

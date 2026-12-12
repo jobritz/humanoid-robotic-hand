@@ -240,3 +240,6 @@ sdkconfig.old
 
 # Gesten-Modell: Probe-Trainings (train_gesture_model.py --out test_output)
 /model/gesture/test_output/
+
+# In der Simulation gespeicherte Gesten-Schwellenwerte (je Raspberry Pi, siehe pi/gesture_threshold.py)
+/pi/gesture_thresholds.json*
