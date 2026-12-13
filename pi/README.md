@@ -112,9 +112,10 @@ and enable the service from the checked-out repository:
 ```
 
 The installer creates `/etc/default/humanoid-hand-tracking` with the service environment defaults, including
-`SIM_HOST`, `CAMERA_WIDTH` (240), and `CAMERA_HEIGHT` (180). Edit it with
-`sudoedit /etc/default/humanoid-hand-tracking`; the installer preserves existing values and adds missing camera
-settings on subsequent runs. Restart the service after editing:
+`SIM_HOST`, `CAMERA_WIDTH` (240), `CAMERA_HEIGHT` (180), and `GESTURE_MODEL` (the actuator model by default).
+`GESTURE_MODEL` can be a path relative to the `pi/` directory or an absolute path. Edit the file with
+`sudoedit /etc/default/humanoid-hand-tracking`; rerunning the installer preserves existing values, adds missing
+settings, updates the service/bootstrap files, and restarts the service:
 
 ```sh
 sudo systemctl restart humanoid-hand-tracking.service

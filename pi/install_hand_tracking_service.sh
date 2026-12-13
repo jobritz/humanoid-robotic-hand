@@ -30,6 +30,7 @@ REPO_DIR=$(systemd_quote "$REPO_DIR")
 SIM_HOST="192.168.178.100"
 CAMERA_WIDTH="240"
 CAMERA_HEIGHT="180"
+GESTURE_MODEL="../model/gesture/output/actuators/gesture.tflite"
 PATH=$(systemd_quote "$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 EOF
 fi
@@ -39,6 +40,9 @@ if ! sudo grep -q '^CAMERA_WIDTH=' "$CONFIG_FILE"; then
 fi
 if ! sudo grep -q '^CAMERA_HEIGHT=' "$CONFIG_FILE"; then
     echo 'CAMERA_HEIGHT="180"' | sudo tee -a "$CONFIG_FILE" >/dev/null
+fi
+if ! sudo grep -q '^GESTURE_MODEL=' "$CONFIG_FILE"; then
+    echo 'GESTURE_MODEL="../model/gesture/output/actuators/gesture.tflite"' | sudo tee -a "$CONFIG_FILE" >/dev/null
 fi
 
 sudo tee "$SERVICE_FILE" >/dev/null <<EOF
@@ -63,6 +67,7 @@ WantedBy=multi-user.target
 EOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now humanoid-hand-tracking.service
-echo "Service enabled. Configure it in $CONFIG_FILE and restart it after changes."
+sudo systemctl enable humanoid-hand-tracking.service
+sudo systemctl restart humanoid-hand-tracking.service
+echo "Service enabled and restarted. Configure it in $CONFIG_FILE."
 echo "Check it with: sudo systemctl status humanoid-hand-tracking.service"
