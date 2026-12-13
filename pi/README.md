@@ -81,6 +81,21 @@ python run_hand_tracking.py --sim 192.168.1.20
 
 The default simulation port is `5173`. To run without a camera window, add `--no-display`.
 
+### Gesture thresholds
+
+The Pi sends a recognized gesture to the simulation only if the gesture model is sure enough; otherwise it sends the hand without a gesture. Rock, paper and scissors each have their own threshold, 80% by default.
+
+Set the thresholds in the simulation under **Gesten-Schwellenwerte** (Gesture thresholds) while the Pi runs. Moving a slider applies until the Pi restarts. **Speichern** (Save) also writes the values to `gesture_thresholds.json` in this folder, so they apply after every restart; delete the file to return to 80%. The Pi prints each change, for example `Gesture thresholds saved by the simulation: rock 70%, paper 80%, scissors 90%`.
+
+To start with other values than the saved ones, pass one value from 0 to 1 for all gestures, or values for single gestures:
+
+```sh
+python run_hand_tracking.py --sim 192.168.1.20 --gesture-threshold 0.9
+python run_hand_tracking.py --sim 192.168.1.20 --gesture-threshold rock=0.9,paper=0.7
+```
+
+See [Gesture thresholds](../browser-simulation/README.md#gesture-thresholds) in the simulation guide.
+
 If the runtime is unavailable for your Python version or Raspberry Pi, hand tracking still works; run with `--no-gesture` to send landmarks without gesture predictions.
 
 The gesture model defaults to the actuator variant (`model/gesture/output/actuators/gesture.tflite`). To use the landmark variant, pass it explicitly; the Pi detects the variant from the model's input size and also passes the handedness that this variant needs:

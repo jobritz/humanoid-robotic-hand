@@ -60,6 +60,7 @@ Bundled models:
 | Resolution, color format, JPEG quality | Adjusts the camera image immediately, including while the camera is running. |
 | **Simulierte Hand folgt der echten Hand** (Simulated hand follows real hand) | In physics mode, the simulated hand follows the detected hand. |
 | Gesture model | Starts the model and displays the gesture recognized from the webcam. |
+| **Gesten-Schwellenwerte** (Gesture thresholds) | Minimum confidence for each gesture (default 80%), for the webcam gesture model and the Raspberry Pi. **Speichern** (Save) keeps the values; see [Gesture thresholds](#gesture-thresholds). |
 | **Schere, Stein, Papier gewinnen** (Win rock-paper-scissors) | Makes the simulated hand show the winning pose for the detected gesture. |
 | **Trainingsdaten aufnehmen** (Record training data) | Select a gesture (keys 1–4), press Space to save one sample, use **Serie** (Batch) to save 50, or download a CSV. |
 | Geom groups | Shows or hides geom groups. Groups 0–2 are visible by default; collision geoms are often in group 3. |
@@ -166,14 +167,18 @@ Raspberry Pi ──ws://<computer>:5173/pi──▶ Dev server (relay) ──ws:
    Hand, 98 %)` — hand received from the Pi) and the detected gesture. **Simulierte Hand folgt dem
    Raspberry Pi** (Simulated hand follows Raspberry Pi) toggles control. When the Pi is sending
    data, it takes priority over the webcam. If it stops sending for 0.5 seconds, control returns to
-   the webcam. In win mode, the hand responds to the gesture received from the Pi.
+   the webcam. In win mode, the hand responds to the gesture received from the Pi. The
+   **Gesten-Schwellenwerte** (Gesture thresholds) sliders show the Pi's thresholds and change them; see
+   [Gesture thresholds](#gesture-thresholds).
 
 **Message format** (WebSocket text, JSON, one message per camera frame; Pi → simulation; abbreviated example):
 
 ```json
 {"type":"hand",
  "hand":{"relativeLandmarks":[[0,0,0],[0.0123,-0.0211,0.0004], "... 21 points ..."],"handedness":"Right","score":0.98},
- "gesture":{"label":"rock","score":0.97}}
+ "gesture":{"label":"rock","score":0.97},
+ "gestureThresholds":{"values":{"rock":0.7,"paper":0.8,"scissors":0.8},
+                      "saved":{"rock":0.8,"paper":0.8,"scissors":0.8}}}
 ```
 
 - `relativeLandmarks` contains the 21 MediaPipe world landmarks in meters, **relative to the wrist**
@@ -188,6 +193,12 @@ Raspberry Pi ──ws://<computer>:5173/pi──▶ Dev server (relay) ──ws:
   invalid JSON) so the hand is never left partially updated.
 - The relay sends `{"type":"status","pi":1,"sim":1}` whenever the number of connected Pis or
   simulations changes.
+- `gestureThresholds` contains the Pi's [gesture thresholds](#gesture-thresholds): the current `values`
+  and the `saved` ones, which apply after a restart. The Pi does not send gestures below their threshold.
+  The field is missing when the Pi runs no gesture model. In the other direction, the page sends only
+  `{"type":"gestureThresholds","values":{"rock":0.7,"paper":0.8,"scissors":0.8},"save":false}`; with
+  `"save":true`, the Pi also saves the values. The relay forwards this message if every value is a number
+  from 0 to 1 and drops every other message from a simulation.
 
 **Performance:** The relay forwards text without parsing it (TCP_NODELAY, no compression). If a
 simulation's send buffer exceeds 64 kB, an old frame is dropped instead of building a queue. The Pi
@@ -254,6 +265,36 @@ the WASM runtime at `/litert/` and copies it to `dist/litert/` during a build (s
 `vite.config.js`). Keras stores the batch size as dynamic, which LiteRT.js does not accept;
 [`src/tfliteInfo.js`](src/tfliteInfo.js) sets it to a fixed size in a copy before loading. LiteRT.js
 `INFO` and `WARNING` messages in the browser console during loading are normal.
+
+## Gesture thresholds
+
+A recognized gesture counts only if the model is at least this sure (score ≥ threshold, 0–1, default
+0.8). Below the threshold, the Raspberry Pi does not send the gesture to the simulation (later, to the
+Amazing Hand), and the page does not react to it. Stein (rock), Schere (scissors) and Papier (paper) each
+have their own threshold; `nothing` has none because it triggers no action. The thresholds apply to the
+webcam gesture model and the Pi.
+
+Moving a slider under **Gesten-Schwellenwerte** (Gesture thresholds) applies the value immediately, so you
+can try it out. **Speichern** (Save) keeps the values:
+
+| | Reload the page without a Pi | Restart the Pi |
+| --- | --- | --- |
+| Changed, not saved | Last saved values | Last saved values |
+| Saved | Your values | Your values |
+
+- **Where they are saved:** in the browser (`localStorage`) and on the Pi (`pi/gesture_thresholds.json`).
+  If no Pi is connected when you save, it receives the values the next time it connects.
+- **Webcam:** Below the threshold, the page shows the result as uncertain, for example `Unsicher: Stein
+  (79 %) – erst ab 80 %` (uncertain: rock, only from 80%), and win mode waits. A line on each probability
+  bar marks the threshold of that gesture.
+- **Raspberry Pi:** The sliders show the Pi's values and send changes to the Pi, which applies them from
+  its next frame. If the Pi was started with `--gesture-threshold`, those values apply first (see the [Pi
+  README](../pi/README.md#gesture-thresholds)). If the Pi sees a hand but the gesture does not reach its
+  threshold, the **Raspberry Pi** panel shows `Keine Geste erreicht ihren Schwellenwert` (no gesture
+  reaches its threshold).
+- The text below the button says whether the values are saved and which devices they apply to.
+
+Raise a threshold if the hand reacts to uncertain poses; lower it if clear gestures are missed.
 
 ## Record training data
 
@@ -342,6 +383,10 @@ window.sim.handActuators                                   // Its eight actuator
 window.sim.camera.setConfig({ frameSize: 'HD', pixelFormat: 'JPEG' }); // Configure camera, including while running
 window.sim.camera.config                                   // { frameSize, pixelFormat, jpegQuality }
 window.sim.camera.frame                                    // Latest camera frame { buf, len, width, height, format, timestamp } or null
+window.sim.gestureThresholds                               // Gesture thresholds 0–1: { rock, paper, scissors }
+window.sim.setGestureThresholds({ rock: 0.7 })             // Change them like the sliders, also on the Pi
+window.sim.saveGestureThresholds()                         // Keep them like "Speichern"
+window.sim.pi.gestureThresholds                            // Reported by the Pi: { values, saved }, or null if it runs no gesture model
 window.sim.model / window.sim.data / window.sim.mujoco    // Direct access to MuJoCo
 
 // Gesture model (actuators)
@@ -383,6 +428,8 @@ browser-simulation/
    ├─ gestureModel.js  Gesture model, input actuators or normalized landmarks (LiteRT.js)
    ├─ recording.js     Collects and exports gesture-model training data as CSV
    ├─ tfliteInfo.js    Reads inputs, outputs, quantization, and operators from .tflite files
+   ├─ gestureThreshold.js  Gesture thresholds: defaults and the message to the Pi (also used by piRelay.js)
+   ├─ gestureThresholdSettings.js  Changes and saves the gesture thresholds and syncs them with the Pi
    └─ style.css
 ```
 

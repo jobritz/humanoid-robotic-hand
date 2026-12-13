@@ -23,6 +23,8 @@ import {
 import { landmarksToActuators, Smoother } from './handMapping.js';
 import { TrainingData } from './recording.js';
 import { PiLink } from './piLink.js';
+import { DEFAULT_GESTURE_THRESHOLD, THRESHOLD_GESTURES, thresholdFor } from './gestureThreshold.js';
+import { GestureThresholdSettings } from './gestureThresholdSettings.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -73,6 +75,13 @@ const ui = {
   piFollow: $('pi-follow'),
   piInfo: $('pi-info'),
   piDetected: $('pi-detected'),
+  /** Je Geste mit Schwellenwert { gesture, slider, output }. */
+  gestureThresholds: THRESHOLD_GESTURES.map((gesture) => ({
+    gesture, slider: $(`gesture-threshold-${gesture}`), output: $(`gesture-threshold-${gesture}-value`),
+  })),
+  gestureThresholdSave: $('gesture-threshold-save'),
+  gestureThresholdStatus: $('gesture-threshold-status'),
+  gestureThresholdInfo: $('gesture-threshold-info'),
   recGestures: $('rec-gestures'),
   recSave: $('rec-save'),
   recSeries: $('rec-series'),
@@ -410,6 +419,7 @@ const pi = {
   hand: null, // { landmarks (relativ zum Handgelenk), handedness, score } oder null
   actuators: null, // daraus berechnete 8 Aktuator-Stellungen in rad oder null
   gesture: null, // { label, score } vom Gesten-Modell auf dem Pi oder null
+  gestureThresholds: null, // Schwellenwerte des Pi { values, saved } oder null (dort läuft kein Gesten-Modell)
   dirty: false, // Regler müssen im nächsten Bild nachgezogen werden
   smoother: new Smoother(0.5), // gleiche Glättung wie bei der Kamera (followSmoother)
 };
@@ -430,14 +440,18 @@ function driveActuators(values) {
 }
 
 /** Je Nachricht vom Pi (bis zu mehrere Dutzend pro Sekunde): so wenig Arbeit wie möglich, kein Warten aufs nächste Bild. */
-function onPiHand({ hand, gesture }) {
-  pi.lastAt = performance.now();
+function onPiHand({ hand, gesture, gestureThresholds }) {
+  const now = performance.now();
+  if (now - pi.lastAt >= PI_TIMEOUT_MS) thresholds.onPiConnected();
+  pi.lastAt = now;
   pi.hand = hand;
   pi.gesture = gesture;
+  pi.gestureThresholds = gestureThresholds;
+  thresholds.onPiReport(gestureThresholds);
   pi.actuators = hand ? landmarksToActuators(hand.landmarks) : null;
   if (!hand) pi.smoother.reset();
   else if (ui.piFollow.checked && state.model && !gestureState.winEnabled) driveActuators(pi.smoother.next(pi.actuators));
-  if (gesture && ui.piFollow.checked && gestureState.winEnabled && state.model && COUNTER_POSES[gesture.label]) {
+  if (thresholds.accepts(gesture) && ui.piFollow.checked && gestureState.winEnabled && state.model && COUNTER_POSES[gesture.label]) {
     setControls(WINNING_POSES[COUNTER_POSES[gesture.label].gesture].controls);
   }
   showPi();
@@ -449,6 +463,7 @@ function showPi() {
   const now = performance.now();
   if (now - piShown < 100 && pi.connected) return;
   piShown = now;
+  showThresholdInfo();
   if (!pi.connected) {
     ui.piInfo.textContent = 'Relay nicht erreichbar (läuft die Seite über npm run dev?). Verbinde erneut…';
     ui.piInfo.classList.add('error');
@@ -464,10 +479,15 @@ function showPi() {
       : pi.hand
         ? `Hand vom Raspberry Pi (${HANDEDNESS[pi.hand.handedness] ?? pi.hand.handedness ?? '?'} Hand${pi.hand.score == null ? '' : `, ${Math.round(pi.hand.score * 100)} %`})`
         : 'Raspberry Pi verbunden, keine Hand im Bild.';
-  const label = pi.gesture?.label;
-  ui.piDetected.textContent = active && pi.gesture
-    ? `Erkannt: ${GESTURE_NAMES[label] ?? label} (${Math.round(pi.gesture.score * 100)} %)`
-    : '';
+  ui.piDetected.textContent = active && pi.hand ? piGestureText() : '';
+}
+
+/** Geste vom Pi: erkannt, unsicher (unter dem Schwellenwert der Simulation) oder keine, die ihren Schwellenwert erreicht. */
+function piGestureText() {
+  const { gesture } = pi;
+  if (thresholds.accepts(gesture)) return `Erkannt: ${GESTURE_NAMES[gesture.label] ?? gesture.label} (${percent(gesture.score)} %)`;
+  if (gesture) return uncertainText(gesture.label, gesture.score);
+  return pi.gestureThresholds ? 'Keine Geste erreicht ihren Schwellenwert' : '';
 }
 
 const piLink = new PiLink({
@@ -482,6 +502,71 @@ const piLink = new PiLink({
 });
 piLink.start();
 setInterval(() => showPi(), 500); // „sendet nichts mehr“ erkennen, auch wenn keine Nachricht mehr kommt
+
+// ---------------------------------------------------------------------------
+// Schwellenwerte der Gestenerkennung je Geste (siehe gestureThresholdSettings.js): gelten für das Gesten-Modell der Webcam
+// und den Pi. Die Regler wirken sofort; „Speichern“ behält die Werte im Browser und auf dem Pi.
+// ---------------------------------------------------------------------------
+
+const thresholds = new GestureThresholdSettings({
+  storage: () => localStorage,
+  send: (message) => piLink.send(message),
+  onChange: showThresholds,
+});
+
+// Als Funktion, weil showThresholds schon beim Laden der Seite läuft und sie braucht.
+function percent(value) {
+  return Math.round(value * 100);
+}
+
+/** Text für eine Geste unter ihrem Schwellenwert (abgerundet, damit nie „80 % – erst ab 80 %“ dasteht). */
+function uncertainText(label, score) {
+  const threshold = percent(thresholdFor(thresholds.values, label));
+  return `Unsicher: ${GESTURE_NAMES[label] ?? label} (${Math.floor(score * 100 + 1e-9)} %) – erst ab ${threshold} %`;
+}
+
+/** Zeigt die Schwellenwerte an den Reglern und als Strich auf den Balken des Gesten-Modells (siehe showGestureModel). */
+function showThresholds() {
+  for (const { gesture, slider, output } of ui.gestureThresholds) {
+    const value = thresholds.values[gesture];
+    slider.value = percent(value);
+    output.textContent = `${percent(value)} %`;
+    ui.gestureOutputs.style.setProperty(`--threshold-${gesture}`, value);
+  }
+  showThresholdInfo();
+}
+
+/** Ob die Schwellenwerte gespeichert sind und für wen sie gerade gelten (bei jeder Änderung und aus showPi). */
+function showThresholdInfo() {
+  const piActive = pi.connected && performance.now() - pi.lastAt < PI_TIMEOUT_MS;
+  const piFilters = piActive && !!pi.gestureThresholds;
+  const { isSaved, pending, storageFailed } = thresholds;
+  const piFailed = piFilters && thresholds.piFailed;
+  ui.gestureThresholdSave.disabled = isSaved && !piFailed && !storageFailed;
+  ui.gestureThresholdStatus.classList.toggle('error', piFailed || (isSaved && storageFailed));
+  ui.gestureThresholdStatus.textContent = piFailed
+    ? 'Der Raspberry Pi hat die Werte nicht gespeichert (Grund: siehe Ausgabe auf dem Pi).'
+    : !isSaved
+      ? `Nicht gespeichert – gilt nur bis zum ${piFilters ? 'Neustart des Raspberry Pi' : 'Neuladen der Seite'}.`
+      : storageFailed
+        ? 'Der Browser konnte die Werte nicht speichern.'
+        : !pending
+          ? 'Gespeichert.'
+          : piFilters
+            ? 'Wird auf dem Raspberry Pi gespeichert …'
+            : 'Im Browser gespeichert. Der Raspberry Pi bekommt die Werte, sobald er verbunden ist.';
+  ui.gestureThresholdInfo.textContent = !piActive
+    ? 'Gilt für das Gesten-Modell der Webcam und für einen verbundenen Raspberry Pi.'
+    : piFilters
+      ? 'Der Raspberry Pi schickt nur Gesten ab diesen Werten. Sie gelten auch für die Webcam.'
+      : 'Gilt nur für die Webcam: Der Raspberry Pi meldet keine Schwellenwerte (ohne Gesten-Modell oder mit älterem Programm).';
+}
+
+for (const { gesture, slider } of ui.gestureThresholds) {
+  slider.addEventListener('input', () => thresholds.change({ [gesture]: Number(slider.value) / 100 }));
+}
+ui.gestureThresholdSave.addEventListener('click', () => thresholds.save());
+showThresholds();
 
 async function toggleCamera() {
   if (camera.running) {
@@ -700,6 +785,10 @@ function showGestureModel() {
     wrap.innerHTML = `<div class="control-head"><span></span><output>–</output></div><div class="prob-bar"><span></span></div>`;
     const label = gestureState.labels[i];
     wrap.querySelector('span').textContent = label ? (GESTURE_NAMES[label] ?? label) : `Output[${i}]`;
+    if (label !== 'nothing') { // „Keine Geste“ hat keinen Schwellenwert
+      const threshold = THRESHOLD_GESTURES.includes(label) ? `var(--threshold-${label})` : DEFAULT_GESTURE_THRESHOLD;
+      wrap.querySelector('.prob-bar').style.setProperty('--threshold', threshold);
+    }
     return { wrap, output: wrap.querySelector('output'), bar: wrap.querySelector('.prob-bar span') };
   });
   ui.gestureOutputs.replaceChildren(...gestureState.bars.map((b) => b.wrap));
@@ -735,16 +824,20 @@ function runGestureModel() {
 function showGestureResult(inputs, values, inferenceMs) {
   const best = values.reduce((b, v, i) => (v > values[b] ? i : b), 0);
   const label = gestureState.labels[best] ?? `Output[${best}]`;
-  gestureState.result = { inputs, values, label, score: values[best], inferenceMs };
+  const confident = thresholds.accepts({ label, score: values[best] }); // unter dem Schwellenwert: nur anzeigen, nicht reagieren
+  gestureState.result = { inputs, values, label, score: values[best], confident, inferenceMs };
   values.forEach((v, i) => {
     if (!gestureState.bars[i]) return;
     gestureState.bars[i].output.textContent = v.toFixed(3);
     gestureState.bars[i].bar.style.width = `${Math.min(1, Math.max(0, v)) * 100}%`;
   });
-  ui.gestureDetected.textContent = `Erkannt: ${GESTURE_NAMES[label] ?? label} (${(values[best] * 100).toFixed(0)} %)`;
+  ui.gestureDetected.textContent = confident
+    ? `Erkannt: ${GESTURE_NAMES[label] ?? label} (${(values[best] * 100).toFixed(0)} %)`
+    : uncertainText(label, values[best]);
+  ui.gestureDetected.classList.toggle('uncertain', !confident);
   let status = `${inferenceMs.toFixed(2)} ms pro Auswertung im Browser`;
   if (gestureState.winEnabled && state.model) {
-    const counter = COUNTER_POSES[label];
+    const counter = confident && COUNTER_POSES[label];
     if (counter) {
       setControls(WINNING_POSES[counter.gesture].controls);
       status += ` · Hand zeigt ${counter.name} und gewinnt`;
@@ -1204,7 +1297,18 @@ window.sim = {
     get gesture() { return pi.gesture; },
     /** Steuert der Pi gerade die Hand? */
     get active() { return piDrivesHand(); },
+    /** Vom Pi gemeldete Schwellenwerte { values, saved } je Geste oder null (dort läuft kein Gesten-Modell). */
+    get gestureThresholds() { return pi.gestureThresholds; },
   },
+  /** Schwellenwerte der Gestenerkennung (0–1) für das Gesten-Modell der Webcam und den Pi: { rock, paper, scissors }. */
+  get gestureThresholds() { return { ...thresholds.values }; },
+  /** Ändert Schwellenwerte wie die Regler, auch auf dem Pi, z. B. setGestureThresholds({ rock: 0.7 }). */
+  setGestureThresholds(changes) {
+    thresholds.change(changes);
+    return this.gestureThresholds;
+  },
+  /** Behält die Schwellenwerte wie „Speichern“, im Browser und auf dem Pi. */
+  saveGestureThresholds() { thresholds.save(); },
   /** Kamera (siehe camera.js). */
   camera: {
     /** Läuft die Kamera? */

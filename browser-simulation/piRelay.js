@@ -6,8 +6,11 @@
 // Nachrichten vom Pi werden unverändert an alle Simulationen weitergereicht (kein Parsen, kein Umkopieren: geringste
 // Latenz). Ist eine Simulation zu langsam und staut sich der Sendepuffer, wird für sie ein veraltetes Bild ausgelassen
 // statt eine Warteschlange aufzubauen; so zeigt die Hand immer den neuesten Stand.
+// Von einer Simulation zum Pi gehen nur die Schwellenwerte der Gestenerkennung (src/gestureThreshold.js), geprüft und neu
+// verpackt; alles andere wird verworfen.
 // Protokoll: siehe README.md, Abschnitt „Raspberry Pi anbinden“.
 import { WebSocketServer } from 'ws';
+import { parseGestureThresholdsMessage } from './src/gestureThreshold.js';
 
 export const PI_PATH = '/pi';
 export const SIM_PATH = '/sim';
@@ -46,6 +49,14 @@ export function attachPiRelay(httpServer) {
           client.send(data, { binary: isBinary });
         }
       }
+    });
+  });
+
+  simServer.on('connection', (socket) => {
+    socket.on('message', (data, isBinary) => {
+      const message = isBinary ? null : parseGestureThresholdsMessage(data.toString());
+      if (!message) return;
+      for (const client of piServer.clients) if (client.readyState === client.OPEN) client.send(message);
     });
   });
 
