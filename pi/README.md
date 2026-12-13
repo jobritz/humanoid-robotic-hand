@@ -68,37 +68,35 @@ python run_hand_tracking.py --no-display
 
 ## 3. Measure camera-to-simulation latency
 
-The app writes one row for every frame whose WebSocket send completes. Run all Raspberry Pi camera profiles without a
-display:
+The app writes one row for every frame whose WebSocket send completes. Pass a gesture model path to benchmark all
+Raspberry Pi camera profiles in headless mode:
 
 ```sh
-./run_benchmark_matrix.sh headless
+./run_benchmark_matrix.sh "../model/gesture/output/actuators/gesture.tflite"
 ```
 
-For a VNC comparison, run this from a terminal inside the connected VNC desktop:
+To benchmark the landmark model instead, pass its path:
 
 ```sh
-./run_benchmark_matrix.sh vnc
+./run_benchmark_matrix.sh "../model/gesture/output/landmarks/gesture.tflite"
 ```
 
-The VNC run measures both `--no-display` and the OpenCV preview for each profile. Each case warms up for 5 seconds and
-then measures for 60 seconds. Override the duration if needed:
+The benchmark always runs headless and tests the selected model at 640×480, 1280×720, and 1920×1080, all at 30 fps
+with exposure compensation 0 EV. Each case warms up for 5 seconds and then measures for 60 seconds. Override the
+duration if needed:
 
 ```sh
-RUN_SECONDS=120 WARMUP_SECONDS=10 ./run_benchmark_matrix.sh headless
+RUN_SECONDS=120 WARMUP_SECONDS=10 ./run_benchmark_matrix.sh "../model/gesture/output/landmarks/gesture.tflite"
 ```
 
-The matrix uses 640×480, 1280×720, and 1920×1080 at 30 fps, with exposure compensation 0 EV. CSV files are written
-under `~/hand-tracking-benchmarks/`. Each row includes camera-read, hand-detection, gesture-classification, queue,
-desktop-display, socket-send, and total durations, along with the session label and detected gesture.
+CSV files are written under `~/hand-tracking-benchmarks/` with the model's parent directory in each filename. Each
+row includes camera-read, hand-detection, gesture-classification, queue, desktop-display, socket-send, and total
+durations, along with the session label and detected gesture.
 Keep a clear hand gesture in view during every case; the runner stops if it records no recognized gesture.
 `total_capture_to_send_ms` starts just before the app reads a frame from the camera stream and ends when `ws.send()`
 returns on the Pi. It does not include sensor exposure before the frame reaches the stream, relay processing, or
 browser rendering. Frames replaced by the sender's newest-frame queue have no row; gaps in `frame_id` indicate
 skipped frames.
-
-Run the `headless` matrix while no VNC client is connected. Run the `vnc` matrix from the connected VNC desktop; the
-script records that label and requires a display for the preview cases. It cannot start or stop a VNC session itself.
 
 The simulation must be running and reachable at `192.168.178.100:5173` by default. Override the host with
 `SIM_HOST=...` when starting the matrix.
@@ -111,6 +109,15 @@ and enable the service from the checked-out repository:
 
 ```sh
 ./install_hand_tracking_service.sh
+```
+
+The installer creates `/etc/default/humanoid-hand-tracking` with the service environment defaults, including
+`SIM_HOST`, `CAMERA_WIDTH` (240), and `CAMERA_HEIGHT` (180). Edit it with
+`sudoedit /etc/default/humanoid-hand-tracking`; the installer preserves existing values and adds missing camera
+settings on subsequent runs. Restart the service after editing:
+
+```sh
+sudo systemctl restart humanoid-hand-tracking.service
 ```
 
 To start tracking manually without a desktop instead, run `./start_hand_tracking.sh`. It checks out the repository if

@@ -9,10 +9,38 @@ fi
 PI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(git -C "$PI_DIR/.." rev-parse --show-toplevel)"
 SERVICE_FILE="/etc/systemd/system/humanoid-hand-tracking.service"
+CONFIG_FILE="/etc/default/humanoid-hand-tracking"
 BOOTSTRAP="/usr/local/bin/humanoid-hand-tracking-bootstrap.sh"
 USER_NAME="$(id -un)"
 
+systemd_quote() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    printf '"%s"' "$value"
+}
+
 sudo install -m 0755 "$PI_DIR/start_hand_tracking.sh" "$BOOTSTRAP"
+if ! sudo test -e "$CONFIG_FILE"; then
+    sudo install -m 0640 /dev/null "$CONFIG_FILE"
+    sudo tee "$CONFIG_FILE" >/dev/null <<EOF
+# Environment for humanoid-hand-tracking.service. Edit with sudoedit, then restart the service.
+HOME=$(systemd_quote "$HOME")
+REPO_DIR=$(systemd_quote "$REPO_DIR")
+SIM_HOST="192.168.178.100"
+CAMERA_WIDTH="240"
+CAMERA_HEIGHT="180"
+PATH=$(systemd_quote "$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+EOF
+fi
+
+if ! sudo grep -q '^CAMERA_WIDTH=' "$CONFIG_FILE"; then
+    echo 'CAMERA_WIDTH="240"' | sudo tee -a "$CONFIG_FILE" >/dev/null
+fi
+if ! sudo grep -q '^CAMERA_HEIGHT=' "$CONFIG_FILE"; then
+    echo 'CAMERA_HEIGHT="180"' | sudo tee -a "$CONFIG_FILE" >/dev/null
+fi
+
 sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
 Description=Humanoid robotic hand tracking
@@ -22,10 +50,7 @@ After=network-online.target
 [Service]
 Type=simple
 User=$USER_NAME
-Environment=HOME=$HOME
-Environment=REPO_DIR=$REPO_DIR
-Environment=SIM_HOST=192.168.178.100
-Environment=PATH=$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=$CONFIG_FILE
 WorkingDirectory=$HOME
 ExecStart=$BOOTSTRAP
 Restart=on-failure
@@ -39,4 +64,5 @@ EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now humanoid-hand-tracking.service
-echo "Service enabled. Check it with: sudo systemctl status humanoid-hand-tracking.service"
+echo "Service enabled. Configure it in $CONFIG_FILE and restart it after changes."
+echo "Check it with: sudo systemctl status humanoid-hand-tracking.service"

@@ -5,6 +5,8 @@ REPO_URL="https://github.com/jobritz/humanoid-robotic-hand.git"
 SCRIPT_REPO_DIR="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse --show-toplevel 2>/dev/null || true)"
 REPO_DIR="${REPO_DIR:-${SCRIPT_REPO_DIR:-$HOME/Git/humanoid-robotic-hand}}"
 SIM_HOST="${SIM_HOST:-192.168.178.100}"
+CAMERA_WIDTH="${CAMERA_WIDTH:-240}"
+CAMERA_HEIGHT="${CAMERA_HEIGHT:-180}"
 
 if ! git -C "$REPO_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
     mkdir -p "$(dirname "$REPO_DIR")"
@@ -41,5 +43,7 @@ cd "$PI_DIR"
 exec "$PYTHON" "$PI_DIR/run_hand_tracking.py" \
     --no-display \
     --sim "$SIM_HOST" \
+    --camera-width "$CAMERA_WIDTH" \
+    --camera-height "$CAMERA_HEIGHT" \
     --require-gesture \
     "$@"

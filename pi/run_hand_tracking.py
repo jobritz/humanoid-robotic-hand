@@ -145,8 +145,8 @@ def main():
         default=None,
         help="OpenCV camera index for a USB camera (default: Raspberry Pi camera via rpicam-vid)",
     )
-    parser.add_argument("--camera-width", type=int, default=640, help="Pi camera width")
-    parser.add_argument("--camera-height", type=int, default=480, help="Pi camera height")
+    parser.add_argument("--camera-width", type=int, default=240, help="Pi camera width")
+    parser.add_argument("--camera-height", type=int, default=180, help="Pi camera height")
     parser.add_argument("--camera-fps", type=float, default=30, help="Pi camera frame rate")
     parser.add_argument(
         "--camera-ev",
