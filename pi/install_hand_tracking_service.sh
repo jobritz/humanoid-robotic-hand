@@ -30,6 +30,7 @@ REPO_DIR=$(systemd_quote "$REPO_DIR")
 SIM_HOST="192.168.178.100"
 CAMERA_WIDTH="240"
 CAMERA_HEIGHT="180"
+CAMERA_FPS="30"
 GESTURE_MODEL="../model/gesture/output/actuators/gesture.tflite"
 PATH=$(systemd_quote "$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 EOF
@@ -40,6 +41,9 @@ if ! sudo grep -q '^CAMERA_WIDTH=' "$CONFIG_FILE"; then
 fi
 if ! sudo grep -q '^CAMERA_HEIGHT=' "$CONFIG_FILE"; then
     echo 'CAMERA_HEIGHT="180"' | sudo tee -a "$CONFIG_FILE" >/dev/null
+fi
+if ! sudo grep -q '^CAMERA_FPS=' "$CONFIG_FILE"; then
+    echo 'CAMERA_FPS="30"' | sudo tee -a "$CONFIG_FILE" >/dev/null
 fi
 if ! sudo grep -q '^GESTURE_MODEL=' "$CONFIG_FILE"; then
     echo 'GESTURE_MODEL="../model/gesture/output/actuators/gesture.tflite"' | sudo tee -a "$CONFIG_FILE" >/dev/null

@@ -81,9 +81,10 @@ To benchmark the landmark model instead, pass its path:
 ./run_benchmark_matrix.sh "../model/gesture/output/landmarks/gesture.tflite"
 ```
 
-The benchmark always runs headless and tests the selected model at 640×480, 1280×720, and 1920×1080, all at 30 fps
-with exposure compensation 0 EV. Each case warms up for 5 seconds and then measures for 60 seconds. Override the
-duration if needed:
+The benchmark always runs headless and tests the selected model at 640×480, 1280×720, and 1920×1080, each at 15,
+30, and 60 fps (nine cases total) with exposure compensation 0 EV. The camera must support the requested frame rates
+at each resolution; supported rates depend on the camera model. Each case warms up for 5 seconds and then measures
+for 60 seconds. Override the duration if needed:
 
 ```sh
 RUN_SECONDS=120 WARMUP_SECONDS=10 ./run_benchmark_matrix.sh "../model/gesture/output/landmarks/gesture.tflite"
@@ -112,7 +113,7 @@ and enable the service from the checked-out repository:
 ```
 
 The installer creates `/etc/default/humanoid-hand-tracking` with the service environment defaults, including
-`SIM_HOST`, `CAMERA_WIDTH` (240), `CAMERA_HEIGHT` (180), and `GESTURE_MODEL` (the actuator model by default).
+`SIM_HOST`, `CAMERA_WIDTH` (640), `CAMERA_HEIGHT` (480), `CAMERA_FPS` (30), and `GESTURE_MODEL` (the actuator model by default).
 `GESTURE_MODEL` can be a path relative to the `pi/` directory or an absolute path. Edit the file with
 `sudoedit /etc/default/humanoid-hand-tracking`; rerunning the installer preserves existing values, adds missing
 settings, updates the service/bootstrap files, and restarts the service:

@@ -31,7 +31,8 @@ mkdir -p "$RESULT_DIR/$RUN_ID"
 run_case() {
     local width="$1"
     local height="$2"
-    local label="${MODE}-${MODEL_NAME}-${width}x${height}-30fps"
+    local fps="$3"
+    local label="${MODE}-${MODEL_NAME}-${width}x${height}-${fps}fps"
     local output="$RESULT_DIR/$RUN_ID/${label}.csv"
 
     echo "Running $label for ${RUN_SECONDS}s after ${WARMUP_SECONDS}s warm-up -> $output"
@@ -43,7 +44,7 @@ run_case() {
         --session-label "${MODE}-${MODEL_NAME}" \
         --camera-width "$width" \
         --camera-height "$height" \
-        --camera-fps 30 \
+        --camera-fps "$fps" \
         --camera-ev 0 \
         --warmup-seconds "$WARMUP_SECONDS" \
         --duration-seconds "$RUN_SECONDS" \
@@ -66,7 +67,9 @@ run_case() {
 
 for profile in "640 480" "1280 720" "1920 1080"; do
     read -r width height <<< "$profile"
-    run_case "$width" "$height"
+    for fps in 15 30 60; do
+        run_case "$width" "$height" "$fps"
+    done
 done
 
 echo "Benchmark CSV files: $RESULT_DIR/$RUN_ID"

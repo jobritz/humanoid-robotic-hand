@@ -7,6 +7,7 @@ REPO_DIR="${REPO_DIR:-${SCRIPT_REPO_DIR:-$HOME/Git/humanoid-robotic-hand}}"
 SIM_HOST="${SIM_HOST:-192.168.178.100}"
 CAMERA_WIDTH="${CAMERA_WIDTH:-240}"
 CAMERA_HEIGHT="${CAMERA_HEIGHT:-180}"
+CAMERA_FPS="${CAMERA_FPS:-30}"
 GESTURE_MODEL="${GESTURE_MODEL:-../model/gesture/output/actuators/gesture.tflite}"
 
 if ! git -C "$REPO_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
@@ -46,6 +47,7 @@ exec "$PYTHON" "$PI_DIR/run_hand_tracking.py" \
     --sim "$SIM_HOST" \
     --camera-width "$CAMERA_WIDTH" \
     --camera-height "$CAMERA_HEIGHT" \
+    --camera-fps "$CAMERA_FPS" \
     --gesture-model "$GESTURE_MODEL" \
     --require-gesture \
     "$@"
